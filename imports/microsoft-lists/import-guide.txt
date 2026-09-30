@@ -1,0 +1,44 @@
+TRUST QUEST — MICROSOFT LISTS CSV IMPORT
+
+These eight CSV files mirror the current Dataverse schema and the list names used by the existing provisioning design. The repository contains Dataverse schemas but no exported Dataverse record payloads, so the CSVs preserve all import columns and are ready for records exported from Dataverse. No fabricated participant or activity records were added.
+
+IMPORTANT LIMITATION
+Creating a list from CSV in the Microsoft Lists interface creates ordinary columns; it does not create true Lookup columns. Import parent lists first, then configure the relationship columns as Lookup columns before importing dependent records, or import them as text and convert/rebuild those columns afterward.
+
+RECOMMENDED IMPORT ORDER
+1. 01-trust-quest-participants.csv → Trust Quest Participants
+2. 02-trust-quest-bingo-squares.csv → Trust Quest Bingo Squares
+3. 03-trust-quest-weekly-challenges.csv → Trust Quest Weekly Challenges
+4. 04-trust-quest-badges.csv → Trust Quest Badges
+5. 05-trust-quest-participant-quests.csv → Trust Quest Participant Quests
+6. 06-trust-quest-bingo-completions.csv → Trust Quest Bingo Completions
+7. 07-trust-quest-challenge-completions.csv → Trust Quest Challenge Completions
+8. 08-trust-quest-badge-awards.csv → Trust Quest Badge Awards
+
+DATAVERSE EXPORT MAPPING
+Export the eight current Dataverse tables to CSV or Excel, then rename/reorder columns to match these files. Keep Dataverse GUIDs in “Dataverse ID” for traceability and duplicate prevention. Lookup values in dependent files should use the exact primary Name value from the parent list.
+
+COLUMN TYPES
+Trust Quest Participants: Name=text; Email=text; Start Date=date only; End Date=date only; Seed Input=text; Current Level=choice; Status=choice; Dataverse ID=text unique.
+Trust Quest Bingo Squares: Name=text; Description=multiple lines; Category=choice; Difficulty=choice; Dataverse ID=text unique.
+Trust Quest Weekly Challenges: Name=text; Description=multiple lines; Week Number=number; Dataverse ID=text unique.
+Trust Quest Badges: Name=text; Description=multiple lines; Rule Type=choice; Threshold=number optional; Pattern=choice optional; Dataverse ID=text unique.
+Trust Quest Participant Quests: Name=text; Participant=lookup to Participants; Start Date=date only; End Date=date only; Seed Input=text; Status=choice; Dataverse ID=text unique.
+Trust Quest Bingo Completions: Name=text; Bingo Square=lookup to Bingo Squares; Participant=lookup to Participants; Participant Quest=lookup to Participant Quests; Completion Date=date only; Dataverse ID=text unique.
+Trust Quest Challenge Completions: Name=text; Weekly Challenge=lookup to Weekly Challenges; Participant=lookup to Participants; Participant Quest=lookup to Participant Quests; Completion Date=date only; Notes=multiple lines optional; Dataverse ID=text unique.
+Trust Quest Badge Awards: Name=text; Badge=lookup to Badges; Participant=lookup to Participants; Participant Quest=lookup to Participant Quests; Award Date=date only; Dataverse ID=text unique.
+
+CHOICE VALUES
+Current Level: Explorer; Credibility; Courage; ActiveListener; TransparentCommunicator; TrustBuilder; TrustMultiplier; SummitLeader
+Participant Status: NotStarted; Active; Completed; Withdrawn
+Quest Status: Active; Completed; Withdrawn
+Category: Credibility; Reliability; Candor; Listening; Empathy; Accountability; Collaboration
+Difficulty: Easy; Moderate; Stretch
+Rule Type: BingoCount; ChallengeCount; BingoPattern; OverallProgress
+Pattern: SingleLine; FourCorners; XPattern; FullCard
+
+DATE FORMAT
+Use ISO dates (YYYY-MM-DD) to avoid locale ambiguity.
+
+CSV SAFETY
+If a value contains a comma, quote, or line break, wrap it in double quotes and escape embedded quotes by doubling them.
