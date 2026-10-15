@@ -1,4 +1,8 @@
 import { useMemo } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { getClient } from '@microsoft/power-apps/data';
+import { getDataSourcesInfo } from '../../app-gen-sdk/data/common/data-source-info-generator';
+import { dataSourcesInfo } from '../../.power/schemas/appschemas/dataSourcesInfo';
 import {
 
   useCreateTrustQuestbadgeawards,
@@ -11,16 +15,17 @@ import {
   useTrustQuestbadgeawardsList,
   useTrustQuestbadgesList,
   useTrustQuestbingocompletionsList,
-  useTrustQuestbingosquaresList,
   useTrustQuestchallengecompletionsList,
   useTrustQuestparticipantquestsList,
   useTrustQuestparticipantsList,
   useTrustQuestweeklychallengesList,
+  useUpdateTrustQuestchallengecompletions,
+  UpdateTrustQuestchallengecompletionsSchema,
 } from '@/generated/hooks';
 import type { TrustQuestbadgeawards } from '@/generated/models/trust-questbadgeawards-model';
 import type { TrustQuestbadges } from '@/generated/models/trust-questbadges-model';
 import type { TrustQuestbingocompletions } from '@/generated/models/trust-questbingocompletions-model';
-import type { TrustQuestbingosquares } from '@/generated/models/trust-questbingosquares-model';
+import type { Trust_Quest_bingo_squaresRead } from '@/generated/models/Trust_Quest_bingo_squaresModel';
 import type { TrustQuestchallengecompletions } from '@/generated/models/trust-questchallengecompletions-model';
 import type { TrustQuestparticipantquests } from '@/generated/models/trust-questparticipantquests-model';
 import type { TrustQuestparticipants } from '@/generated/models/trust-questparticipants-model';
@@ -38,11 +43,37 @@ export interface BingoCompletion { id: string; bingoSquare: { id: string; title:
 export interface ChallengeCompletion { id: string; weeklyChallenge: { id: string; title: string }; participant: { id: string; participantName: string }; participantQuest: { id: string; questName: string }; completionDate: string; notes?: string }
 export interface BadgeAward { id: string; badge: { id: string; name1: string }; participant: { id: string; participantName: string }; participantQuest: { id: string; questName: string }; awardDate: string }
 
+const sharePointClient = getClient({
+  ...getDataSourcesInfo(),
+  trust_quest_bingo_squares: dataSourcesInfo['trust-quest-bingo-squares'],
+});
+
 const id = (value: number): string => String(value);
 const numberId = (value: string): number => Number(value);
 const first = <T,>(value: T[] | undefined, fallback: T): T => value?.[0] ?? fallback;
 const participant = (item: TrustQuestparticipants): Participant => ({ id: id(item.id), participantName: item.name1, email: item.email ?? '', startDate: item.startDate ?? '', endDate: item.endDate ?? '', seedInput: item.seedInput ?? '', currentLevelKey: first(item.currentLevelKeys, 'Explorer'), roleKey: item.roleKey ?? 'Participant', statusKey: item.statusKey ?? 'NotStarted' });
-const quest = (item: TrustQuestparticipantquests): ParticipantQuest => ({ id: id(item.id), questName: item.name1, participant: { id: id(item.participant?.id ?? 0), participantName: item.participant?.name1 ?? '' }, startDate: item.startDate ?? '', endDate: item.endDate ?? '', seedInput: item.seedInput ?? '', statusKey: item.statusKey ?? 'Active' });
+const quest = (item: TrustQuestparticipantquests): ParticipantQuest => {
+  let startDate = item.startDate ?? '';
+  let endDate = item.endDate ?? '';
+  const seedParts = item.seedInput?.split('|');
+  if (seedParts?.length === 3) {
+    const [, seedStart, seedEnd] = seedParts;
+    const previousDay = (value: string): string => {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return '';
+      const parsed = new Date(`${value}T00:00:00Z`);
+      if (Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== value) return '';
+      parsed.setUTCDate(parsed.getUTCDate() - 1);
+      return parsed.toISOString().slice(0, 10);
+    };
+    const previousStart = previousDay(seedStart);
+    const previousEnd = previousDay(seedEnd);
+    if (previousStart && previousEnd && startDate.slice(0, 10) === previousStart && endDate.slice(0, 10) === previousEnd) {
+      startDate = seedStart;
+      endDate = seedEnd;
+    }
+  }
+  return { id: id(item.id), questName: item.name1, participant: { id: id(item.participant?.id ?? 0), participantName: item.participant?.name1 ?? '' }, startDate, endDate, seedInput: item.seedInput ?? '', statusKey: item.statusKey ?? 'Active' };
+};
 const componentFromCategory = (category: string): EquationComponent => {
   if (category === 'Reliability' || category === 'Accountability') return 'Reliability';
   if (category === 'Intimacy' || category === 'Empathy' || category === 'Collaboration') return 'Intimacy';
@@ -50,30 +81,11 @@ const componentFromCategory = (category: string): EquationComponent => {
   return 'Credibility';
 };
 const weightFromDifficulty = (difficulty: string): number => difficulty === 'Easy' ? 3 : difficulty === 'Moderate' ? 2 : 1;
-const square = (item: TrustQuestbingosquares): BingoSquare => {
-  const extended = item as TrustQuestbingosquares & {
-    Title?: string;
-    field_1?: string;
-    field_2?: string | string[] | { Value?: string; value?: string };
-    field_3?: string | string[] | { Value?: string; value?: string };
-    weight?: number;
-    Weight?: number;
-    equationComponent?: string | string[];
-    equationComponentKey?: string;
-    equationComponentKeys?: string[];
-    EquationComponent?: string | string[];
-    'Equation Component'?: string | string[];
-  };
-  const choiceValue = (value: string | string[] | { Value?: string; value?: string } | undefined): string | undefined => {
-    if (Array.isArray(value)) return value[0];
-    if (typeof value === 'object') return value.Value ?? value.value;
-    return value;
-  };
-  const categoryKey = first(item.categoryKeys, choiceValue(extended.field_2) ?? 'Credibility');
-  const difficultyKey = first(item.difficultyKeys, choiceValue(extended.field_3) ?? 'Easy');
-  const configuredWeight = Number(extended.weight ?? extended.Weight);
-  const rawComponent = extended.equationComponent ?? extended.equationComponentKey ?? extended.equationComponentKeys ?? extended.EquationComponent ?? extended['Equation Component'];
-  const configuredComponent = Array.isArray(rawComponent) ? rawComponent[0] : rawComponent;
+const square = (item: Trust_Quest_bingo_squaresRead): BingoSquare => {
+  const categoryKey = item.field_2?.Value ?? 'Credibility';
+  const difficultyKey = item.field_3?.Value ?? 'Easy';
+  const configuredWeight = Number(item.Weight);
+  const configuredComponent = item.EquationComponent?.Value;
   const normalizedComponent = configuredComponent?.replace(/[- ]/g, '').toLowerCase();
   const equationComponent: EquationComponent = normalizedComponent === 'reliability'
     ? 'Reliability'
@@ -85,9 +97,9 @@ const square = (item: TrustQuestbingosquares): BingoSquare => {
           ? 'Credibility'
           : componentFromCategory(categoryKey);
   return {
-    id: id(item.id),
-    title: item.name1?.trim() || extended.Title?.trim() || `Trust activity ${item.id}`,
-    description: item.description?.trim() || extended.field_1?.trim() || 'Open this activity to mark it complete.',
+    id: item.ID === undefined ? '' : id(item.ID),
+    title: item.Title?.trim() || '',
+    description: item.field_1?.trim() || 'Open this activity to mark it complete.',
     categoryKey,
     difficultyKey,
     weight: configuredWeight > 0 ? configuredWeight : weightFromDifficulty(difficultyKey),
@@ -95,18 +107,32 @@ const square = (item: TrustQuestbingosquares): BingoSquare => {
   };
 };
 const challenge = (item: TrustQuestweeklychallenges): WeeklyChallenge => ({ id: id(item.id), title: item.name1, description: item.description ?? '', weekNumber: item.weekNumber ?? 0 });
-const badge = (item: TrustQuestbadges): TrustBadge => ({ id: id(item.id), name1: item.name1, description: item.description ?? '', ruleTypeKey: first(item.ruleTypeKeys, 'BingoCount'), patternKey: item.patternKeys?.[0], threshold: item.threshold });
+const badge = (item: TrustQuestbadges & { ruleTypeKey?: string; patternKey?: string }): TrustBadge => {
+  const rule = (item.ruleTypeKey ?? first(item.ruleTypeKeys, '')).replace(/\s/g, '').toLowerCase();
+  const ruleTypeKey = rule === 'challengecount' ? 'ChallengeCount'
+    : rule === 'bingocount' || rule === 'mapcount' ? 'BingoCount'
+      : rule === 'bingopattern' || rule === 'mappattern' ? 'BingoPattern'
+        : rule === 'overallprogress' ? 'OverallProgress' : '';
+  return { id: id(item.id), name1: item.name1, description: item.description ?? '', ruleTypeKey, patternKey: item.patternKey ?? item.patternKeys?.[0], threshold: item.threshold };
+};
 const bingoCompletion = (item: TrustQuestbingocompletions): BingoCompletion => ({ id: id(item.id), bingoSquare: { id: id(item.bingoSquare?.id ?? 0), title: item.bingoSquare?.name1 ?? '' }, participant: { id: id(item.participant?.id ?? 0), participantName: item.participant?.name1 ?? '' }, participantQuest: { id: id(item.participantQuest?.id ?? 0), questName: item.participantQuest?.name1 ?? '' }, completionDate: item.completionDate ?? '' });
 const challengeCompletion = (item: TrustQuestchallengecompletions): ChallengeCompletion => ({ id: id(item.id), weeklyChallenge: { id: id(item.weeklyChallenge?.id ?? 0), title: item.weeklyChallenge?.name1 ?? '' }, participant: { id: id(item.participant?.id ?? 0), participantName: item.participant?.name1 ?? '' }, participantQuest: { id: id(item.participantQuest?.id ?? 0), questName: item.participantQuest?.name1 ?? '' }, completionDate: item.completionDate ?? '', notes: item.notes });
 const badgeAward = (item: TrustQuestbadgeawards): BadgeAward => ({ id: id(item.id), badge: { id: id(item.badge?.id ?? 0), name1: item.badge?.name1 ?? '' }, participant: { id: id(item.participant?.id ?? 0), participantName: item.participant?.name1 ?? '' }, participantQuest: { id: id(item.participantQuest?.id ?? 0), questName: item.participantQuest?.name1 ?? '' }, awardDate: item.awardDate ?? '' });
 
-function useMappedQuery<TSource, TTarget>(query: { data?: TSource[]; isLoading: boolean }, map: (item: TSource) => TTarget) {
+function useMappedQuery<TSource, TTarget>(query: import('@tanstack/react-query').UseQueryResult<TSource[]>, map: (item: TSource) => TTarget) {
   const data = useMemo(() => query.data?.map(map), [query.data, map]);
   return { ...query, data };
 }
 export const useParticipantList = () => useMappedQuery(useTrustQuestparticipantsList(), participant);
 export const useParticipantQuestList = () => useMappedQuery(useTrustQuestparticipantquestsList(), quest);
-export const useBingoSquareList = () => useMappedQuery(useTrustQuestbingosquaresList(), square);
+export const useBingoSquareList = () => useMappedQuery(useQuery({
+  queryKey: ['trustQuestbingosquares-list', 'single-choice-schema'],
+  queryFn: async () => {
+    const result = await sharePointClient.retrieveMultipleRecordsAsync<Trust_Quest_bingo_squaresRead>('trust_quest_bingo_squares');
+    if (!result.success) throw new Error(result.error?.message || 'Unable to load Bingo Squares from SharePoint');
+    return result.data ?? [];
+  },
+}), square);
 export const useWeeklyChallengeList = () => useMappedQuery(useTrustQuestweeklychallengesList(), challenge);
 export const useBadgeList = () => useMappedQuery(useTrustQuestbadgesList(), badge);
 export const useBingoCompletionList = () => useMappedQuery(useTrustQuestbingocompletionsList(), bingoCompletion);
@@ -135,3 +161,13 @@ export const useCreateChallengeCompletion = () => { const mutation = useCreateTr
 export const useCreateBadgeAward = () => { const mutation = useCreateTrustQuestbadgeawards(); return { ...mutation, mutateAsync: async (data: Omit<BadgeAward, 'id'> & { badgeAwardName: string }) => badgeAward(await mutation.mutateAsync({ name1: data.badgeAwardName, badge: { id: numberId(data.badge.id), name1: data.badge.name1 }, participant: { id: numberId(data.participant.id), name1: data.participant.participantName }, participantQuest: { id: numberId(data.participantQuest.id), name1: data.participantQuest.questName }, awardDate: data.awardDate })) }; };
 export const useDeleteBingoCompletion = useDeleteTrustQuestbingocompletions;
 export const useDeleteChallengeCompletion = useDeleteTrustQuestchallengecompletions;
+export const useUpdateChallengeNotes = () => {
+  const mutation = useUpdateTrustQuestchallengecompletions();
+  return {
+    ...mutation,
+    mutateAsync: async (data: { id: string; notes: string }) => mutation.mutateAsync({
+      id: data.id,
+      changedFields: UpdateTrustQuestchallengecompletionsSchema.pick({ notes: true }).parse({ notes: data.notes }),
+    }),
+  };
+};

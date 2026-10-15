@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { addWeeks, differenceInCalendarDays, format } from 'date-fns';
-import { Award, CalendarIcon, Check, CircleHelp, Copy, Flag, Mountain, Route, ShieldCheck, Trophy, UserPlus, X } from 'lucide-react';
+import { getContext } from '@microsoft/power-apps/app';
+import { Award, CalendarIcon, Check, CircleHelp, Copy, Flag, Mountain, RefreshCw, Route, ShieldCheck, Trophy, UserPlus, X } from 'lucide-react';
 import { Area, AreaChart, Bar, BarChart, CartesianGrid, XAxis, YAxis } from 'recharts';
 import { toast } from 'sonner';
 
-import trustQuestBackground from '@/assets/trust-quest-background';
+import trustQuestBackground from '@/assets/TrustQuest-bkgrd-4039-9cc5-8911-734fa15360d0-cee731ee.png';
 
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -41,6 +42,7 @@ import {
   useParticipantList,
   useParticipantQuestList,
   useWeeklyChallengeList,
+  useUpdateChallengeNotes,
   type BadgeAward,
   type BingoCompletion,
   type BingoSquare,
@@ -127,6 +129,7 @@ const chartConfig = {
 } satisfies ChartConfig;
 
 export default function HomePage() {
+  const { data: dataSquares = [], isPending: squaresPending, isError: squaresError, error: squaresLoadError, isFetching: squaresFetching, refetch: refetchSquares } = useBingoSquareList();
   const { data: currentUser } = useUser();
   const { data: participantQuests = [] } = useParticipantQuestList();
   const [searchParams] = useSearchParams();
@@ -140,7 +143,6 @@ export default function HomePage() {
     !endDateParam ? 'endDate' : '',
   ].filter((name: string) => name.length > 0);
   const { data: participants = [], isLoading: participantsLoading } = useParticipantList();
-  const { data: dataSquares = [] } = useBingoSquareList();
   const { data: challenges = [] } = useWeeklyChallengeList();
   const createBadgeAward = useCreateBadgeAward();
   const awardedBadgeIds = useRef(new Set<string>());
@@ -154,6 +156,10 @@ export default function HomePage() {
   const deleteBingoCompletion = useDeleteBingoCompletion();
   const createChallengeCompletion = useCreateChallengeCompletion();
   const deleteChallengeCompletion = useDeleteChallengeCompletion();
+  const updateChallengeNotes = useUpdateChallengeNotes();
+  const noteSavePromises = useRef(new Map<string, Promise<void>>());
+  const dirtyNoteWeeks = useRef(new Set<number>());
+  const notesQuestId = useRef<string | undefined>(undefined);
   const enrollmentAttemptedFor = useRef('');
   const questCreationPromise = useRef<Promise<ParticipantQuest | undefined> | null>(null);
   const pendingActivityKeys = useRef(new Set<string>());
@@ -250,13 +256,21 @@ export default function HomePage() {
   const marked = new Set<number>([12, ...cardCells.map((square: BingoSquare | null, index: number) => square && participantBingoCompletions.some((completion: BingoCompletion) => completion.bingoSquare.id === square.id) ? index : -1).filter((index: number) => index >= 0)]);
   const completedChallenges = new Set<number>(orderedChallenges.filter((challenge: WeeklyChallenge) => participantChallengeCompletions.some((completion: ChallengeCompletion) => completion.weeklyChallenge.id === challenge.id)).map((challenge: WeeklyChallenge) => challenge.weekNumber));
   useEffect(() => {
+    if (notesQuestId.current !== participantQuest?.id) {
+      notesQuestId.current = participantQuest?.id;
+      dirtyNoteWeeks.current.clear();
+      setNotes({});
+    }
     if (!participantQuest) return;
     const savedNotes = participantChallengeCompletions.reduce((acc: Record<number, string>, completion: ChallengeCompletion) => {
       const challenge = orderedChallenges.find((item: WeeklyChallenge) => item.id === completion.weeklyChallenge.id);
       if (challenge && completion.notes) acc[challenge.weekNumber] = completion.notes;
       return acc;
     }, {});
-    setNotes(savedNotes);
+    setNotes((previous: Record<number, string>) => ({
+      ...savedNotes,
+      ...Object.fromEntries(Array.from(dirtyNoteWeeks.current, (week: number) => [week, previous[week] ?? ''])),
+    }));
   }, [participantQuest?.id, challengeCompletions, orderedChallenges]);
 
   useEffect(() => {
@@ -320,16 +334,15 @@ export default function HomePage() {
       participation: Math.round((completedParticipantIds.size / Math.max(1, reportParticipantIds.size)) * 100),
     };
   });
-  const currentCohortParticipants = participants.filter((item: Participant) => dateKey(item.startDate) === startDate && dateKey(item.endDate) === endDate);
-  const leaderboardEntries = currentCohortParticipants.map((cohortParticipant: Participant) => {
-    const quest = currentCohortQuests.find((item: ParticipantQuest) => item.participant.id === cohortParticipant.id);
-    const mapCount = quest ? new Set(completions.filter((completion: BingoCompletion) => completion.participantQuest.id === quest.id).map((completion: BingoCompletion) => completion.bingoSquare.id)).size : 0;
-    const challengeCount = quest ? new Set(challengeCompletions.filter((completion: ChallengeCompletion) => completion.participantQuest.id === quest.id).map((completion: ChallengeCompletion) => completion.weeklyChallenge.id)).size : 0;
-    const awardCount = quest ? new Set(badgeAwards.filter((award: BadgeAward) => award.participantQuest.id === quest.id).map((award: BadgeAward) => award.badge.id)).size : 0;
+  const leaderboardEntries = currentCohortQuests.map((quest: ParticipantQuest) => {
+    const cohortParticipant = participants.find((item: Participant) => item.id === quest.participant.id);
+    const mapCount = new Set(completions.filter((completion: BingoCompletion) => completion.participantQuest.id === quest.id).map((completion: BingoCompletion) => completion.bingoSquare.id)).size;
+    const challengeCount = new Set(challengeCompletions.filter((completion: ChallengeCompletion) => completion.participantQuest.id === quest.id).map((completion: ChallengeCompletion) => completion.weeklyChallenge.id)).size;
+    const awardCount = new Set(badgeAwards.filter((award: BadgeAward) => award.participantQuest.id === quest.id).map((award: BadgeAward) => award.badge.id)).size;
     return {
-      id: quest?.id ?? `participant-${cohortParticipant.id}`,
-      participantId: cohortParticipant.id,
-      name: cohortParticipant.participantName || 'Trust Quest participant',
+      id: quest.id,
+      participantId: quest.participant.id,
+      name: cohortParticipant?.participantName || quest.participant.participantName || 'Trust Quest participant',
       progress: Math.min(100, Math.round((mapCount / 24) * 45 + (challengeCount / 13) * 40 + (awardCount / Math.max(1, badges.length)) * 15)),
     };
   });
@@ -409,6 +422,25 @@ export default function HomePage() {
     }
   };
 
+  const saveChallengeNotes = (week: number, value: string): Promise<void> => {
+    const challenge = orderedChallenges.find((item: WeeklyChallenge) => item.weekNumber === week);
+    const completion = participantChallengeCompletions.find((item: ChallengeCompletion) => item.weeklyChallenge.id === challenge?.id);
+    if (!completion) return Promise.resolve();
+    const previousSave = noteSavePromises.current.get(completion.id);
+    if (!previousSave && value === (completion.notes ?? '')) return Promise.resolve();
+    const save = (previousSave ?? Promise.resolve()).then(async () => {
+      try {
+        await updateChallengeNotes.mutateAsync({ id: completion.id, notes: value });
+      } catch (error: unknown) {
+        toast.error(error instanceof Error ? error.message : 'Unable to save challenge notes');
+      }
+    }).finally(() => {
+      if (noteSavePromises.current.get(completion.id) === save) noteSavePromises.current.delete(completion.id);
+    });
+    noteSavePromises.current.set(completion.id, save);
+    return save;
+  };
+
   const toggleChallenge = async (week: number) => {
     const challenge = orderedChallenges.find((item: WeeklyChallenge) => item.weekNumber === week);
     if (!challenge) {
@@ -424,6 +456,7 @@ export default function HomePage() {
       const existing = participantChallengeCompletions.find((completion: ChallengeCompletion) => completion.weeklyChallenge.id === challenge.id);
       let nextChallengeCount = completedChallenges.size;
       if (existing) {
+        await noteSavePromises.current.get(existing.id);
         await deleteChallengeCompletion.mutateAsync(existing.id);
         nextChallengeCount = Math.max(0, nextChallengeCount - 1);
       } else {
@@ -452,7 +485,7 @@ export default function HomePage() {
 
   const selectQuestStartDate = (date: Date | undefined): void => {
     setQuestStartDate(date);
-    if (date) setQuestEndDate(addWeeks(date, 13));
+    if (date) setQuestEndDate(addWeeks(date, 12));
   };
 
   const createParticipantLinks = async (): Promise<void> => {
@@ -461,8 +494,8 @@ export default function HomePage() {
       return;
     }
     const durationDays = differenceInCalendarDays(questEndDate, questStartDate);
-    if (durationDays < 91) {
-      toast.error('The quest must run for at least 13 weeks.');
+    if (durationDays < 84) {
+      toast.error('The end date must be at least 12 weeks after the start.');
       return;
     }
     setIsCreatingQuest(true);
@@ -471,6 +504,14 @@ export default function HomePage() {
     const createdLinks: Array<{ email: string; url: string }> = [];
     let activeInviteeEmail = '';
     try {
+      let invitationBaseUrl = new URL(window.location.href);
+      if (!['localhost', '127.0.0.1', '[::1]'].includes(invitationBaseUrl.hostname)) {
+        const context = await getContext();
+        if (!context.app.appId || !context.app.environmentId) {
+          throw new Error('The Power Apps launch context is missing the app or environment ID.');
+        }
+        invitationBaseUrl = new URL(`https://apps.powerapps.com/play/e/${encodeURIComponent(context.app.environmentId)}/a/${encodeURIComponent(context.app.appId)}`);
+      }
       for (const inviteeEmail of inviteeEmails) {
         activeInviteeEmail = inviteeEmail;
         const existingParticipant = participants.find((item: Participant) => item.email.toLowerCase() === inviteeEmail);
@@ -484,7 +525,7 @@ export default function HomePage() {
             seedInput: `${inviteeEmail}|${start}|${end}`,
           });
         }
-        const url = new URL(window.location.href);
+        const url = new URL(invitationBaseUrl);
         url.search = '';
         url.hash = '';
         url.searchParams.set('email', inviteeEmail);
@@ -503,12 +544,12 @@ export default function HomePage() {
   };
 
   return (
-    <div className="w-full">
+    <div
+      className="min-h-screen w-full bg-white bg-cover bg-center bg-no-repeat"
+      style={{ backgroundImage: `linear-gradient(rgb(255 255 255 / 50%), rgb(255 255 255 / 50%)), url(${trustQuestBackground})` }}
+    >
       <InMemoryDataBanner show={HAS_IN_MEMORY_TABLES} message="This app uses draft tables for testing. Data entered won't be saved. Contact the app owner to enable storage." className="border-accent bg-accent text-accent-foreground" />
-      <section
-        className="border-b border-border bg-cover bg-center"
-        style={{ backgroundImage: `url(${trustQuestBackground})` }}
-      >
+      <section className="border-b border-border">
         <div className="mx-auto max-w-7xl px-4 py-6 md:px-8">
           <div className="relative rounded-2xl border border-border bg-background/95 p-5 pb-8 text-foreground shadow-sm">
             <div>
@@ -575,6 +616,17 @@ export default function HomePage() {
                 <CardDescription>Use the question mark for details, then select the lower box to mark an activity complete. The center tile is free.</CardDescription>
               </CardHeader>
               <CardContent>
+                {squaresPending || squaresError || dataSquares.length === 0 ? (
+                  <div className="flex flex-wrap items-center gap-3 py-6">
+                    <p role={squaresError ? 'alert' : 'status'} className="text-sm text-muted-foreground">
+                      {squaresError ? 'Map activities could not be loaded from SharePoint.' : squaresPending ? 'Waiting for Map activities from SharePoint.' : 'No Map activities are available in the connected Bingo Squares list.'}
+                      {squaresError && squaresLoadError instanceof Error && <span className="mt-2 block break-words">{squaresLoadError.message}</span>}
+                    </p>
+                    <Button type="button" variant="outline" disabled={squaresFetching} onClick={() => void refetchSquares()}>
+                      <RefreshCw className="h-4 w-4" />Retry
+                    </Button>
+                  </div>
+                ) : (
                 <div className="grid grid-cols-5 gap-2">
                   {cardCells.map((square: BingoSquare | null, index: number) => square ? (
                     <div key={`${square.id}-${index}`} className="min-h-28 overflow-hidden rounded-xl border border-border bg-card text-card-foreground">
@@ -616,11 +668,12 @@ export default function HomePage() {
                     <div key={`blank-${index}`} aria-disabled="true" className="min-h-28 rounded-xl border border-dashed border-border bg-muted text-muted-foreground"><span className="sr-only">Map tile unavailable</span></div>
                   ))}
                 </div>
+                )}
                 <div className="mt-4 flex flex-wrap gap-2">{achievements.map((item: string) => <Badge key={item}>{item}</Badge>)}</div>
               </CardContent>
             </Card>
           </TabsContent>
-          <TabsContent value="challenges" className="space-y-4">{orderedChallenges.map((challenge: WeeklyChallenge) => <Card key={challenge.id}><CardContent className="grid gap-4 p-5 md:grid-cols-[1fr_auto]"><div><Badge variant="outline">Week {challenge.weekNumber}</Badge><h3 className="mt-2 text-lg font-semibold">{challenge.title}</h3><p className="text-muted-foreground">{challenge.description}</p><Textarea className="mt-3" value={notes[challenge.weekNumber] ?? ''} onChange={(event: React.ChangeEvent<HTMLTextAreaElement>) => setNotes((prev: Record<number, string>) => ({ ...prev, [challenge.weekNumber]: event.target.value }))} placeholder="Optional reflection notes" /></div><Button onClick={() => void toggleChallenge(challenge.weekNumber)} variant={completedChallenges.has(challenge.weekNumber) ? 'secondary' : 'default'}>{completedChallenges.has(challenge.weekNumber) ? 'Completed' : 'Mark complete'}</Button></CardContent></Card>)}</TabsContent>
+          <TabsContent value="challenges" className="space-y-4">{orderedChallenges.map((challenge: WeeklyChallenge) => <Card key={challenge.id}><CardContent className="grid gap-4 p-5 md:grid-cols-[1fr_auto]"><div><Badge variant="outline">Week {challenge.weekNumber}</Badge><h3 className="mt-2 text-lg font-semibold">{challenge.title}</h3><p className="text-muted-foreground">{challenge.description}</p><Textarea className="mt-3" value={notes[challenge.weekNumber] ?? ''} onChange={(event: React.ChangeEvent<HTMLTextAreaElement>) => { dirtyNoteWeeks.current.add(challenge.weekNumber); setNotes((prev: Record<number, string>) => ({ ...prev, [challenge.weekNumber]: event.target.value })); }} onBlur={(event: React.FocusEvent<HTMLTextAreaElement>) => void saveChallengeNotes(challenge.weekNumber, event.currentTarget.value)} placeholder="Optional reflection notes" /></div><Button onClick={() => void toggleChallenge(challenge.weekNumber)} variant={completedChallenges.has(challenge.weekNumber) ? 'secondary' : 'default'}>{completedChallenges.has(challenge.weekNumber) ? 'Completed' : 'Mark complete'}</Button></CardContent></Card>)}</TabsContent>
           <TabsContent value="journey" className="space-y-6">
             <Card>
               <CardHeader>
@@ -728,13 +781,13 @@ export default function HomePage() {
               <Card><CardHeader><CardTitle>Participant progress</CardTitle><CardDescription>Reporting-only detail for map, challenge, badge, and overall completion.</CardDescription></CardHeader><CardContent><div className="overflow-hidden rounded-xl border border-border"><Table><TableHeader><TableRow><TableHead>Participant</TableHead><TableHead>Map</TableHead><TableHead>Challenges</TableHead><TableHead>Badges</TableHead><TableHead className="w-[30%]">Overall progress</TableHead></TableRow></TableHeader><TableBody>{facilitatorRows.length > 0 ? facilitatorRows.map((row: { id: string; name: string; mapCount: number; challengeCount: number; badgeCount: number; progress: number }) => <TableRow key={row.id}><TableCell className="font-medium">{row.name}</TableCell><TableCell>{row.mapCount}/24</TableCell><TableCell>{row.challengeCount}/13</TableCell><TableCell>{row.badgeCount}</TableCell><TableCell><div className="flex items-center gap-3"><Progress value={row.progress} aria-label={`${row.name} progress: ${row.progress}%`} /><span className="w-12 text-right font-semibold tabular-nums">{row.progress}%</span></div></TableCell></TableRow>) : <TableRow><TableCell colSpan={5} className="py-10 text-center text-muted-foreground">No participants are assigned to this cohort.</TableCell></TableRow>}</TableBody></Table></div></CardContent></Card>
             </> : <Card><CardContent className="py-12 text-center text-muted-foreground">No quest cohorts are available yet.</CardContent></Card>}
             <Card className="border-primary">
-              <CardHeader><CardTitle className="flex items-center gap-2"><UserPlus className="h-5 w-5" />New Quest</CardTitle><CardDescription>Select existing participants or add email addresses, then set a journey of at least 13 weeks.</CardDescription></CardHeader>
+              <CardHeader><CardTitle className="flex items-center gap-2"><UserPlus className="h-5 w-5" />New Quest</CardTitle><CardDescription>Select existing participants or add email addresses for 13 weekly dates spanning at least 12 weeks.</CardDescription></CardHeader>
               <CardContent className="space-y-6">
                 <div className="grid gap-5 lg:grid-cols-2">
                   <div className="space-y-3"><label className="text-sm font-medium">Existing participants</label><Select onValueChange={(value: string) => addInvitee(value)}><SelectTrigger><SelectValue placeholder="Choose a participant" /></SelectTrigger><SelectContent>{participants.filter((item: Participant) => Boolean(item.email) && !inviteeEmails.includes(item.email.toLowerCase())).map((item: Participant) => <SelectItem key={item.id} value={item.email}>{item.participantName} — {item.email}</SelectItem>)}</SelectContent></Select><div className="flex gap-2"><Input value={manualEmail} onChange={(event: React.ChangeEvent<HTMLInputElement>) => setManualEmail(event.target.value)} onKeyDown={(event: React.KeyboardEvent<HTMLInputElement>) => { if (event.key === 'Enter') { event.preventDefault(); addInvitee(manualEmail); } }} placeholder="name@example.com" aria-label="Participant email" /><Button type="button" variant="outline" onClick={() => addInvitee(manualEmail)}>Add</Button></div><div className="flex flex-wrap gap-2">{inviteeEmails.map((inviteeEmail: string) => <Badge key={inviteeEmail} variant="secondary" className="gap-1">{inviteeEmail}<button type="button" aria-label={`Remove ${inviteeEmail}`} onClick={() => setInviteeEmails((current: string[]) => current.filter((emailItem: string) => emailItem !== inviteeEmail))}><X className="h-3 w-3" /></button></Badge>)}</div></div>
-                  <div className="grid gap-4 sm:grid-cols-2"><div className="space-y-2"><label className="text-sm font-medium">Start date</label><Popover><PopoverTrigger asChild><Button variant="outline" className="w-full justify-start"><CalendarIcon className="mr-2 h-4 w-4" />{questStartDate ? format(questStartDate, 'PPP') : 'Pick a date'}</Button></PopoverTrigger><PopoverContent className="w-auto p-0"><Calendar mode="single" selected={questStartDate} onSelect={selectQuestStartDate} initialFocus /></PopoverContent></Popover></div><div className="space-y-2"><label className="text-sm font-medium">End date</label><Popover><PopoverTrigger asChild><Button variant="outline" className="w-full justify-start"><CalendarIcon className="mr-2 h-4 w-4" />{questEndDate ? format(questEndDate, 'PPP') : 'Pick a date'}</Button></PopoverTrigger><PopoverContent className="w-auto p-0"><Calendar mode="single" selected={questEndDate} onSelect={setQuestEndDate} disabled={questStartDate ? { before: addWeeks(questStartDate, 13) } : undefined} initialFocus /></PopoverContent></Popover>{questStartDate && questEndDate && <p className="text-sm text-muted-foreground">{differenceInCalendarDays(questEndDate, questStartDate) >= 91 ? `${differenceInCalendarDays(questEndDate, questStartDate)} days — valid` : 'Choose an end date at least 13 weeks after the start.'}</p>}</div></div>
+                  <div className="grid gap-4 sm:grid-cols-2"><div className="space-y-2"><label className="text-sm font-medium">Start date</label><Popover><PopoverTrigger asChild><Button variant="outline" className="w-full justify-start"><CalendarIcon className="mr-2 h-4 w-4" />{questStartDate ? format(questStartDate, 'PPP') : 'Pick a date'}</Button></PopoverTrigger><PopoverContent className="w-auto p-0"><Calendar mode="single" selected={questStartDate} onSelect={selectQuestStartDate} initialFocus /></PopoverContent></Popover></div><div className="space-y-2"><label className="text-sm font-medium">End date</label><Popover><PopoverTrigger asChild><Button variant="outline" className="w-full justify-start"><CalendarIcon className="mr-2 h-4 w-4" />{questEndDate ? format(questEndDate, 'PPP') : 'Pick a date'}</Button></PopoverTrigger><PopoverContent className="w-auto p-0"><Calendar mode="single" selected={questEndDate} onSelect={setQuestEndDate} disabled={questStartDate ? { before: addWeeks(questStartDate, 12) } : undefined} initialFocus /></PopoverContent></Popover>{questStartDate && questEndDate && <p className="text-sm text-muted-foreground">{differenceInCalendarDays(questEndDate, questStartDate) >= 84 ? `${differenceInCalendarDays(questEndDate, questStartDate)} days — valid` : 'Choose an end date at least 12 weeks after the start.'}</p>}</div></div>
                 </div>
-                <Button onClick={() => void createParticipantLinks()} disabled={isCreatingQuest || inviteeEmails.length === 0 || !questStartDate || !questEndDate || differenceInCalendarDays(questEndDate, questStartDate) < 91}>{isCreatingQuest ? 'Creating…' : 'Create participant links'}</Button>
+                <Button onClick={() => void createParticipantLinks()} disabled={isCreatingQuest || inviteeEmails.length === 0 || !questStartDate || !questEndDate || differenceInCalendarDays(questEndDate, questStartDate) < 84}>{isCreatingQuest ? 'Creating…' : 'Create participant links'}</Button>
                 {invitationLinks.length > 0 && <div className="space-y-3 rounded-xl border border-border bg-muted p-4 text-muted-foreground"><h3 className="font-semibold text-foreground">Invitation links</h3>{invitationLinks.map((link: { email: string; url: string }) => <div key={link.email} className="rounded-lg bg-background p-3 text-foreground"><div className="mb-2 flex items-center justify-between gap-2"><span className="font-medium">{link.email}</span><Button size="icon-sm" variant="ghost" aria-label={`Copy link for ${link.email}`} onClick={() => { void navigator.clipboard.writeText(link.url); toast.success('Invitation link copied'); }}><Copy className="h-4 w-4" /></Button></div><p className="break-all text-sm">{link.url}</p></div>)}</div>}
               </CardContent>
             </Card>
