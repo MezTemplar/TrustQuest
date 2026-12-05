@@ -1,6 +1,6 @@
 # Trust Quest — Power Apps code app
 
-Trust Quest is a Power Apps code app (Power Apps Vibe), not a standalone web app. It is a React 19 + TypeScript + Vite SPA hosted by Power Apps and published with the Power Platform CLI (`pac`). Product behavior is documented in [docs/overview.md](../docs/overview.md). Follow that document for experience rules; follow this file for platform constraints.
+Trust Quest is a Power Apps code app, not a standalone web app. It is a React 19 + TypeScript + Vite SPA hosted by Power Apps and published with the Power Platform CLI (`pac`). Product behavior is documented in [docs/overview.md](../docs/overview.md). Follow that document for experience rules; follow this file for platform constraints.
 
 The runnable app is [apps/trust-quest](../apps/trust-quest). Work from that folder. Do not add a second frontend, backend, database, or hosting target. There is no root `power.config.json`; `pac code` only reads the config in the current directory.
 
