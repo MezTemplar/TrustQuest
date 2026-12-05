@@ -1,50 +1,37 @@
-# Add participant identity and facilitator access controls
+# Participant identity and facilitator access controls
 
-## Objective
+## Status
 
-Ensure each game link can only be used by its intended signed-in user and restrict facilitator analytics to participants explicitly assigned the Facilitator role.
+Source reviewed on 2026-12-05 at `d62d433`. Role-based facilitator visibility and enrollment-gated participation are implemented. The original signed-in-email mismatch gate is **not implemented**. This review records code state, not hosted access validation.
 
-## Data model
+## Implemented behavior
 
-- Update **Participant** with a required Role choice containing `Participant` and `Facilitator`.
-- Preserve all existing entities, relationships, Map/Bingo persistence, badge rules, and quest calculations.
-- Assign `Participant` when the app automatically creates a missing participant record.
-- Existing facilitator records must be assigned `Facilitator`; existing records without a role are treated as participants until updated.
-- Regenerate the generated Participant model, validation, hooks, and services after the schema change.
+- The generated Participant model has an **optional** `roleKey` choice with Participant and Facilitator values. The adapter maps a missing role to Participant.
+- Read the signed-in user through `useUser()` and match the trimmed, lowercase UPN to Participants for facilitator authorization.
+- Show the Facilitator tab and its contents only for the matching Facilitator-role record. Reporting can select any existing date cohort, defaulting to the launch cohort when available, otherwise the latest start date.
+- Shared links require `startDate` and `endDate`; email defaults to the signed-in UPN. An optional legacy launch `email` still takes precedence over that UPN for participant selection and seed generation.
+- Progress saves require loaded participants/quests and an existing participant plus matching quest. Missing enrollment produces contact-the-facilitator guidance; normal participant activity does not create either record.
+- The New Quest workflow creates missing participants and enrollments, as documented in [its plan](add-facilitator-new-quest.md).
 
-## Identity validation
+## Outstanding identity decision
 
-- Load the signed-in Microsoft user through the existing user-context hook on the `/` route.
-- Normalize both the launch `email` parameter and `user.userPrincipalName` by trimming and comparing case-insensitively.
-- Wait until both launch parameters and signed-in user context have finished loading before deciding whether access is valid.
-- When the emails match, continue the existing participant lookup, automatic participant creation, quest initialization, Map, Challenge, Journey, badge, and facilitator flows.
-- When the emails do not match, open a modal dialog with the exact message: “This game link is for a different user. Please contact the facilitator for your personal game link.”
-- Keep the mismatch dialog open as the access-blocking state and prevent participant creation, quest creation, progress writes, badge processing, and access to game content for the mismatched link.
-- Preserve the current missing-parameter guidance when the launch email or required journey dates are absent.
-- If signed-in user context cannot be loaded, show a clear access-validation error and do not initialize or mutate participant data.
+- No comparison blocks a legacy launch email that differs from the signed-in UPN, and no mismatch modal exists. Do not describe this as completed link-owner validation.
+- When a launch email is supplied, onboarding does not wait for or include errors from `useUser()`; when it is absent, login loading/errors gate participation.
+- Facilitator visibility uses the signed-in user's role independently of the participant selected by a legacy email parameter; mismatched links do not explicitly hide it.
+- Decide whether to remove legacy email overrides or validate them against login. If retained with validation, restore an explicit blocking state and verify that no activity or badge writes occur on mismatch.
+- SharePoint permissions remain a deployment requirement; hiding a tab is not a replacement for data-source authorization.
 
-## Facilitator visibility
+## Verification still required
 
-- Resolve authorization from the signed-in user’s matching Participant record, not from an untrusted query parameter alone.
-- Show the Facilitator tab and its content only when that Participant record has the `Facilitator` role.
-- Hide the Facilitator tab entirely for Participant-role users, records with no role, users whose identity is unresolved, and mismatched game links.
-- Keep Home, Map, Challenges, and Journey unchanged for valid Participant-role and Facilitator-role users.
-- Keep existing facilitator calculations scoped to the active program date range.
+- Verify login-based shared links, trimmed/case-insensitive matching, missing UPN, missing dates, and context/list loading or errors.
+- Verify existing enrollment permits saves and missing participant/quest prevents them without auto-creation.
+- Verify Participant, missing-role, unresolved-user, and Facilitator tab visibility, including cohort selection.
+- After the legacy-email decision is implemented, verify mismatch behavior explicitly rather than assuming the original modal exists.
+- Confirm Map, Challenge notes, badge processing, and quest scoping remain intact. Use the existing typecheck, lint, and build scripts for code changes; hosted access checks remain separate.
 
-## Verification
+## Implementation references
 
-- Confirm an exact email match and a case-only email difference both allow normal access.
-- Confirm a different signed-in email opens the blocking modal with the exact requested message and causes no participant or activity writes.
-- Confirm a missing participant is created with the Participant role only after identity validation succeeds.
-- Confirm a Facilitator-role record sees the Facilitator tab and current cohort analytics.
-- Confirm Participant-role, missing-role, mismatched, and unresolved users do not see the Facilitator tab.
-- Confirm missing launch parameters retain the existing guidance without triggering participant creation.
-- Confirm all existing Map, Challenge, note restoration, badge processing, and quest-scoping behavior remains intact.
-- Run full project validation with zero TypeScript, lint, schema, or SDK errors.
-
-## Relevant areas
-
-- **Participant** data model and regenerated data layer.
-- `/` route identity gate, participant initialization, tabs, and facilitator authorization.
-- Existing signed-in user and launch-parameter hooks.
-- Project overview and existing detailed Trust Quest plan, updated to reflect role-based facilitator access and link validation.
+- [Page identity and participation state](../../apps/trust-quest/src/pages/index.tsx)
+- [Signed-in user hook](../../apps/trust-quest/src/hooks/use-user.ts)
+- [Launch-parameter hook](../../apps/trust-quest/src/hooks/use-launch-parameters.ts)
+- [Participant model](../../apps/trust-quest/src/generated/models/trust-questparticipants-model.ts) and [adapter](../../apps/trust-quest/src/lib/sharepoint-adapter.ts); regenerate platform-owned files for schema changes rather than editing them.

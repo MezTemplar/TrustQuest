@@ -1,40 +1,41 @@
-# Add Trust Equation to Journey
+# Trust Equation in Journey
 
-## Goal
+## Status
 
-Add a progressive Trust Equation panel to the Journey tab, calculated live from the participant’s assigned bingo card and completed squares.
+Source reviewed on 2026-12-05 at `d62d433`. Journey displays a weighted **Map Trust Quotient**, not the originally proposed average Trust Score. Source inspection only; hosted calculation/interaction checks remain pending.
 
-## Data expectations
+## Implemented data mapping
 
-- Use the existing `Weight` and `Equation Component` fields on Trust Quest bingo squares.
-- Require each square to map to exactly one component: Credibility, Reliability, Intimacy, or Self-Orientation.
-- Use positive difficulty weighting consistently for Credibility, Reliability, and Intimacy: Easy = 1, Moderate = 2, Stretch = 3.
-- Interpret Self-Orientation weights as reversed source values: Stretch = 1, Moderate = 2, Easy = 3, then convert progress into an improving Low Self-Orientation score for display.
-- Treat blank, zero, negative, nonnumeric, or unsupported values as configuration issues and prevent division-by-zero results.
-- Keep completion records unchanged; derive scores from their linked bingo squares.
+- The adapter reads configured `Weight` and `EquationComponent` from the SharePoint Map definitions.
+- Normalize component spelling, spaces, and hyphens. Self-Orientation and Low Self-Orientation map to the internal `Low Self-Orientation` component.
+- Missing or unsupported components fall back to category: Reliability/Accountability -> Reliability; Intimacy/Empathy/Collaboration -> Intimacy; SelfOrientation -> Low Self-Orientation; otherwise Credibility.
+- A configured numeric weight greater than zero is used unchanged. Other weights fall back to **Easy = 3, Moderate = 2, otherwise = 1** for every component. The original Easy = 1 / Stretch = 3 proposal is not the implemented fallback.
+- Completion records are unchanged; only the active quest's completions on the assigned 24-square card contribute. The free tile is excluded.
 
-## Calculation
+## Implemented calculation and display
 
-- Calculate each component against the total available weight for that component on the participant’s assigned 24-square card.
-- Calculate weighted completion progress independently for Credibility, Reliability, Intimacy, and Low Self-Orientation.
-- Convert each component’s progress to a 1–10 score using `1 + 9 × progress^0.7`, capped at 10.
-- Present Low Self-Orientation as an improving positive score so every valid completion moves the participant forward.
-- Calculate the primary gamified Trust Score as the average of the four positive component scores.
-- Show the traditional Trusted Advisor quotient as a secondary value using `(C + R + I) ÷ (11 − Low Self-Orientation)`, with safe denominator handling.
+- For each component, `p` is completed positive weight divided by available positive weight, capped at 1. With no available weight, `p = 0`.
+- Credibility, Reliability, and Intimacy use `1 + 9 * p^0.7`, increasing from 1 to 10.
+- Displayed Self-Orientation uses `10 - 9 * p^0.7`, decreasing from 10 to 1 as Low Self-Orientation activities are completed.
+- Map Trust Quotient is `(Credibility + Reliability + Intimacy) / Self-Orientation`, from 0.3 to 30 for finite valid weights. There is no separate average Trust Score.
+- Arrange the three numerator boxes with plus signs above a fraction bar, and Self-Orientation below. Show one-decimal scores, weighted completion bars, earned/available weight, and accessible labels.
+- Explain that the quotient measures Map activity rather than personal trustworthiness. Mountain Journey and Earned Badges remain separate sections.
 
-## Journey screen changes
+## Remaining configuration checks
 
-- Add a Trust Equation section to the existing Journey tab without changing the current Mountain Journey or Earned Badges features.
-- Show the four 1–10 component scores, weighted completion progress, and the combined Trust Score.
-- Explain how Low Self-Orientation is reversed for the traditional quotient.
-- Show a concise configuration warning when assigned squares have invalid component or weight data, without blocking the rest of the Journey screen.
-- Include accessible labels and clear empty states when a component has no valid available weight.
+- Invalid weights/components are mapped to fallbacks rather than reported as configuration warnings. No distinct missing-component empty state is rendered; zero available weight shows the baseline score and `0 of 0` points.
+- `configuredWeight > 0` is not a finite-number check. Do not claim all non-finite input is guarded; verify source validation and decide whether explicit adapter validation/warnings are required.
+- Preserve the current quotient model unless a product change is requested; do not reintroduce the superseded average-score design.
 
-## Verification
+## Verification still required
 
-- Confirm scores start at 1 and increase as valid squares are completed.
-- Confirm removing a completion recalculates scores correctly.
-- Confirm each score uses only the active participant quest and its assigned card.
-- Confirm uneven component representation is normalized by available weight.
-- Confirm zero or invalid weights never produce `NaN`, infinity, or misleading component scores.
-- Confirm the existing Map, Challenges, badges, leaderboard, and facilitator reporting remain unchanged.
+- Confirm finite valid data starts at C/R/I = 1, Self-Orientation = 10, quotient = 0.3; complete all represented components and confirm 10/10/10/1 and quotient = 30.
+- Check uneven weight distribution, uncompletion, zero available weight, fallback mappings, and active-quest/card isolation.
+- Exercise invalid and non-finite weight inputs before claiming robust configuration handling.
+- Confirm Map, Challenges, journey progress, badges, leaderboard, and facilitator reporting are unaffected by equation recalculation.
+
+## Implementation references
+
+- [Journey calculations and panel](../../apps/trust-quest/src/pages/index.tsx)
+- [Definition mapping](../../apps/trust-quest/src/lib/sharepoint-adapter.ts)
+- [Product equation rules](../../docs/overview.md)

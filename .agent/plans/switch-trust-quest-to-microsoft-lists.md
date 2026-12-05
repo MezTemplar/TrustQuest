@@ -1,69 +1,50 @@
-# Switch Trust Quest to Microsoft Lists
+# Microsoft Lists storage migration
 
-## Objective
+## Status
 
-Replace the app’s eight Dataverse data sources with the migrated OneDrive-hosted Microsoft Lists while preserving participant enrollment, quest progress, Map behavior, challenges, badge awards, and facilitator analytics.
+Source reviewed on 2026-12-05 at `d62d433`. All eight entities are configured for SharePoint-backed Microsoft Lists, and the application uses the SharePoint adapter. Connection registration and adapter implementation are no longer pending. Hosted persistence and migrated-record validation have not been performed in this review.
 
-## Microsoft Lists
+## Configured entities
 
-- `Trust-Quest-participants`
-- `Trust-Quest-participant-quests`
-- `Trust-Quest-bingo-squares`
-- `Trust-Quest-weekly-challenges`
-- `Trust-Quest-badges`
-- `Trust-Quest-bingo-completions`
-- `Trust-Quest-challenge-completions`
-- `Trust-Quest-badge-awards`
+- Participants (`trustquestparticipants`)
+- Participant Quests (`trustquestparticipantquests`)
+- Bingo Squares (`trustquestbingosquares`, plus `trust_quest_bingo_squares` for the single-choice schema of the same list)
+- Weekly Challenges (`trustquestweeklychallenges`)
+- Badges (`trustquestbadges`)
+- Bingo Completions (`trustquestbingocompletions`)
+- Challenge Completions (`trustquestchallengecompletions`)
+- Badge Awards (`trustquestbadgeawards`)
 
-## Data entities
+The nine configured aliases represent eight lists, not nine entities. The app-local configuration contains the SharePoint connection/site/list IDs, an empty `databaseReferences`, and the current Power Apps environment. Generated hooks report `HAS_IN_MEMORY_TABLES = false`. Generic Dataverse/in-memory SDK modules are not evidence of active app data sources and need not be deleted.
 
-- Participant
-- Participant Quest
-- Bingo Square
-- Weekly Challenge
-- Badge
-- Bingo Completion
-- Challenge Completion
-- Badge Award
+## Implemented mapping
 
-## Planned changes
+- The page imports mapped domain hooks from `sharepoint-adapter.ts`, not generated services directly.
+- Convert numeric SharePoint IDs to domain strings and back for writes; map primary text `name1`, choice fields, and lookup parents `{ id, name1 }`.
+- Use generated hooks for normal list operations and mutations. Map definitions and badge definitions use the configured Power Apps data client inside the adapter to preserve connector field/choice shapes; no direct SharePoint REST or Graph calls are added.
+- Normalize badge rule/pattern values, configured Map weights/components, and legacy quest dates that are exactly one day behind the seed dates.
+- Keep generated files platform-owned. Refresh data sources with the CLI after schema changes, then update the adapter; do not hand-edit generated models/services/SDK code.
 
-- Register the OneDrive/SharePoint location and all eight renamed lists as the app’s production data sources.
-- Replace the current Dataverse table references with Microsoft Lists references in the project data configuration.
-- Map each existing entity to its corresponding renamed list without changing user-facing terminology or workflows.
-- Preserve Microsoft List lookup relationships among participants, quests, squares, challenges, badges, completions, and awards.
-- Regenerate the typed models, services, and hooks from the connected list schemas rather than manually changing generated files.
-- Adapt app calls only where Microsoft Lists expose identifiers, lookup values, dates, choices, or mutations differently from Dataverse.
-- Remove obsolete Dataverse references after all eight list-backed operations are verified.
-- Update the project overview to identify Microsoft Lists in OneDrive as the durable storage provider.
+## Current experience to preserve
 
-## Behavior that stays the same
+- Single-page Home, Map, Challenges, Journey, and role-gated Facilitator tabs.
+- Context-based dates, optional legacy email, and login-based shared quest links.
+- Facilitator-created enrollment; activity saves require an existing participant and quest rather than lazy creation.
+- Deterministic 24-tile Map plus free center, disabled blanks, challenge notes, weighted journey/quotient, and badge rules.
+- Quest-scoped activity, current-cohort leaderboard, and selectable-cohort facilitator reporting.
 
-- Single-page experience with Home, Map, Challenges, Journey, and Facilitator tabs.
-- Launch context based on `email`, `startDate`, and `endDate`.
-- Automatic participant enrollment and lazy Participant Quest creation.
-- Deterministic 24-tile Map selection plus the fixed free center tile.
-- Completion toggles, reflection notes, progress calculations, levels, and badge rules.
-- Participant-quest scoping and cohort-scoped facilitator analytics.
-- Existing visual design, accessibility behavior, and user-facing Map terminology.
+## Remaining deployment and verification work
 
-## Connection and schema prerequisites
+- Confirm live list schemas, real Lookup columns, choice values, sharing, connector consent, and read/write permissions for intended users. CSV-created text columns are not substitutes for lookups; consult [the import guide](../../imports/microsoft-lists/import-guide.txt).
+- Verify all eight reads and facilitator-created participant/quest writes against the configured host; then test Map/Challenge toggles, note saves/restoration, badge awards, migrated records, and cohort isolation.
+- Confirm Map and badge connector schema overrides return the expected fields. Do not infer runtime correctness from configuration alone.
+- List reads currently use unfiltered mapped list hooks without explicit paging in the adapter. Check server paging/filtering before relying on complete large-list cohort reports or duplicate detection.
+- Keep client duplicate guards, but verify source-level uniqueness separately where supported.
+- For code changes, run the existing typecheck, lint, and build scripts from `apps/trust-quest`. Change connections through `pac code add-data-source` / `pac code delete-data-source` there; do not invent connection IDs or publish without request.
 
-- Obtain the OneDrive/SharePoint site URL that owns the lists.
-- Obtain the list GUID for each of the eight renamed lists.
-- Confirm every required column’s internal name and data type; display names alone are insufficient for connector mapping.
-- Confirm each lookup column targets the intended renamed list and returns both the target item ID and title.
-- Confirm choice values exactly match the app’s current keys for status, level, category, difficulty, badge rule type, and badge pattern.
-- Confirm users of the app have read/write access to all eight lists.
+## Implementation references
 
-## Verification
-
-- Load participants, Map definitions, weekly challenges, badges, quests, completions, and awards from Microsoft Lists.
-- Create a missing participant and confirm exactly one item is written to `Trust-Quest-participants`.
-- Create a Participant Quest and confirm its Participant lookup is valid.
-- Complete and clear a Map tile and verify its three lookups and completion date.
-- Complete and clear a weekly challenge, save notes, refresh, and verify persistence.
-- Earn a badge and confirm its Badge, Participant, and Participant Quest lookups without duplicate awards.
-- Confirm existing migrated records restore progress, notes, badges, and cohort analytics.
-- Confirm no runtime request still targets Dataverse.
-- Run full project validation with zero TypeScript, lint, schema, or SDK errors.
+- [App configuration](../../apps/trust-quest/power.config.json)
+- [SharePoint adapter](../../apps/trust-quest/src/lib/sharepoint-adapter.ts)
+- [Generated hook source flags](../../apps/trust-quest/src/generated/hooks/index.ts)
+- [Persistence and progress plan](trust-quest-sharepoint-storage.md)

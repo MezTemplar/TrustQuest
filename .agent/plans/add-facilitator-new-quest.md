@@ -1,54 +1,38 @@
-# Add facilitator access controls and New Quest
+# Facilitator access controls and New Quest
 
-## Goal
+## Status
 
-Restrict facilitator-only capabilities to authorized users and add a New Quest workflow that enrolls selected colleagues, creates their cohort records, and produces personalized invitation links.
+Source reviewed on 2026-12-05 at `d62d433`. The workflow is implemented with existing-participant selection, manual email entry, and a shared cohort link. The original directory-picker and personalized-link design is superseded by the current implementation; hosted behavior has not been verified in this review.
 
-## Access and identity
+## Implemented behavior
 
-- Resolve the signed-in Power Apps user and match their email to the Trust Quest Participants list.
-- Treat a participant record with the `Facilitator` role as authorized; all other users are participants.
-- Show the Facilitator tab and its contents only to authorized facilitators.
-- Keep Home, Map, Challenges, and Journey behavior unchanged for participants.
-- Prevent facilitator-only controls from rendering while identity and role checks are loading or unresolved.
+- Match the signed-in Power Apps user's trimmed, lowercase UPN to Participants; expose the Facilitator tab only when that record has `roleKey === 'Facilitator'`.
+- Show New Quest at the bottom of the Facilitator tab. Select existing participants or add validated email addresses; normalize and deduplicate emails and allow removal.
+- Suggest an end date **12 weeks (84 days)** after the start, representing 13 weekly dates. Allow extensions; reject shorter ranges and incomplete submissions.
+- Disable the create action while submitting. Refetch participants and quests before sequential enrollment.
+- Reuse participants by normalized email or create missing records with a name derived from the email prefix. The create payload omits role, level, and status; the adapter treats a missing role as Participant.
+- Reuse a quest by participant plus seed input, falling back to matching dates. New quest names include the participant name followed by `Trust Quest` and the start date.
+- Use lowercase email and normalized start/end dates in each participant's seed input.
+- Generate **one shared link** containing only `startDate` and `endDate`. Hosted links use the app/environment IDs from Power Apps context; local links use the current browser URL. Old query parameters and hashes are cleared.
+- Display the shared URL with a working copy control and success summary. Shared-link participants are resolved from their Power Apps login and must already be enrolled.
+- Keep all persistence in the SharePoint adapter. No Office 365 Users connector is configured or needed for this implementation.
 
-## Microsoft 365 directory
+## Remaining checks and decisions
 
-- Add and register the Office 365 Users connector (`shared_office365users`); no existing connection is currently available, so user consent and connection creation will be required during implementation.
-- Use directory search by display name or email for a multi-select people picker.
-- Show selected people as removable entries and prevent duplicate selections.
-- Keep SharePoint as the persistence source for Trust Quest records.
+- The current minimum is 12 weeks, not the original 13-week date offset. Confirm this scheduling rule before changing it.
+- [Product overview](../../docs/overview.md) still describes personalized links and a 13-week end-date suggestion; reconcile it with the shared-link and 84-day implementation after the product decision.
+- Enrollment stops at the first error and identifies the failing email. Earlier writes remain committed, no link is displayed on failure, and later invitees are not processed. Verify recovery by resubmission; do not assume per-person result reporting or transactional rollback.
+- Refetch-and-reuse checks are client-side duplicate defenses, not source-level uniqueness or protection against concurrent facilitators.
+- Follow [the access-control plan](add-participant-access-controls.md) for the remaining legacy-email identity decision.
 
-## New Quest workflow
+## Verification still required
 
-- Add a New Quest card at the bottom of the Facilitator tab.
-- Include a Microsoft 365 people picker, start-date calendar, end-date calendar, validation feedback, and a Create participant links action.
-- Auto-calculate the initial end date as 13 weeks after the selected start date.
-- Allow the facilitator to extend the end date beyond 13 weeks for holidays or other schedule adjustments.
-- Reject an end date earlier than the standard 13-week date and reject incomplete selections.
-- Disable duplicate submissions while records are being created and report per-person failures clearly.
+- Check role visibility, email normalization, duplicate selection, 84-day default/minimum, extensions, and missing inputs.
+- Verify participant/quest reuse, partial-failure retry, shared hosted/local links without `email`, clipboard failure feedback, and login-based enrollment resolution.
+- For future code changes, run `bun run typecheck`, `bun run lint`, and `bun run build` from `apps/trust-quest`; verify hosted connector consent and writes separately. Do not publish without an explicit request.
 
-## Record creation
+## Implementation references
 
-- For each selected directory user, reuse an existing participant matched by normalized email or create a new Participant with the `Participant` role.
-- Create a Participant Quest for the selected date range when that participant does not already have the same cohort assignment.
-- Store the same normalized email, start date, end date, and deterministic seed input used by the current participant experience.
-- Make repeated submissions safe by avoiding duplicate participant and participant-quest records.
-
-## Invitation output
-
-- Generate one personalized invitation link per selected person after successful record creation.
-- Build each link from the current app URL with `email`, `startDate`, and `endDate` query parameters.
-- Display each participant name, email, and full copyable link in a results area.
-- Provide working copy controls for individual links and a clear success summary.
-
-## Data entities
-
-- Participants
-- Participant Quests
-
-## Documentation and verification
-
-- Update the project overview to document role-gated facilitator access, directory-based enrollment, date rules, and personalized links.
-- Verify participant and facilitator views, role matching, directory search, 13-week defaulting, extended dates, duplicate prevention, record creation, link encoding, loading/error states, and responsive behavior.
-- Run full project validation and connector SDK validation after implementation.
+- [Page and enrollment workflow](../../apps/trust-quest/src/pages/index.tsx)
+- [SharePoint adapter](../../apps/trust-quest/src/lib/sharepoint-adapter.ts)
+- [Power Apps configuration](../../apps/trust-quest/power.config.json)
