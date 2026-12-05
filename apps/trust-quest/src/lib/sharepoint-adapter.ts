@@ -13,7 +13,6 @@ import {
   useDeleteTrustQuestbingocompletions,
   useDeleteTrustQuestchallengecompletions,
   useTrustQuestbadgeawardsList,
-  useTrustQuestbadgesList,
   useTrustQuestbingocompletionsList,
   useTrustQuestchallengecompletionsList,
   useTrustQuestparticipantquestsList,
@@ -107,13 +106,45 @@ const square = (item: Trust_Quest_bingo_squaresRead): BingoSquare => {
   };
 };
 const challenge = (item: TrustQuestweeklychallenges): WeeklyChallenge => ({ id: id(item.id), title: item.name1, description: item.description ?? '', weekNumber: item.weekNumber ?? 0 });
-const badge = (item: TrustQuestbadges & { ruleTypeKey?: string; patternKey?: string }): TrustBadge => {
-  const rule = (item.ruleTypeKey ?? first(item.ruleTypeKeys, '')).replace(/\s/g, '').toLowerCase();
+function badgeChoice(value: unknown): string {
+  if (Array.isArray(value)) return badgeChoice(value[0]);
+  if (value && typeof value === 'object') {
+    if ('Value' in value) return badgeChoice(value.Value);
+    if ('results' in value) return badgeChoice(value.results);
+  }
+  if (typeof value !== 'string') return '';
+  const trimmed = value.trim();
+  if (trimmed.startsWith('[')) {
+    try {
+      return badgeChoice(JSON.parse(trimmed));
+    } catch {
+      return '';
+    }
+  }
+  return trimmed.replace(/^;#|;#$/g, '').split(';#')[0].replace(/\s/g, '').toLowerCase();
+}
+
+interface SharePointBadge {
+  ID?: number;
+  Title?: string;
+  field_1?: string;
+  field_2?: unknown;
+  field_3?: unknown;
+  field_4?: number;
+}
+
+const badge = (item: Partial<TrustQuestbadges> & SharePointBadge & { ruleTypeKey?: string; patternKey?: string }): TrustBadge => {
+  const rule = badgeChoice(item.field_2 ?? item.ruleTypeKey ?? item.ruleTypeKeys);
   const ruleTypeKey = rule === 'challengecount' ? 'ChallengeCount'
     : rule === 'bingocount' || rule === 'mapcount' ? 'BingoCount'
       : rule === 'bingopattern' || rule === 'mappattern' ? 'BingoPattern'
         : rule === 'overallprogress' ? 'OverallProgress' : '';
-  return { id: id(item.id), name1: item.name1, description: item.description ?? '', ruleTypeKey, patternKey: item.patternKey ?? item.patternKeys?.[0], threshold: item.threshold };
+  const pattern = badgeChoice(item.field_3 ?? item.patternKey ?? item.patternKeys);
+  const patternKey = pattern === 'singleline' ? 'SingleLine'
+    : pattern === 'fourcorners' ? 'FourCorners'
+      : pattern === 'xpattern' ? 'XPattern'
+        : pattern === 'fullcard' ? 'FullCard' : undefined;
+  return { id: id(item.ID ?? item.id ?? 0), name1: item.Title ?? item.name1 ?? '', description: item.field_1 ?? item.description ?? '', ruleTypeKey, patternKey, threshold: item.field_4 ?? item.threshold };
 };
 const bingoCompletion = (item: TrustQuestbingocompletions): BingoCompletion => ({ id: id(item.id), bingoSquare: { id: id(item.bingoSquare?.id ?? 0), title: item.bingoSquare?.name1 ?? '' }, participant: { id: id(item.participant?.id ?? 0), participantName: item.participant?.name1 ?? '' }, participantQuest: { id: id(item.participantQuest?.id ?? 0), questName: item.participantQuest?.name1 ?? '' }, completionDate: item.completionDate ?? '' });
 const challengeCompletion = (item: TrustQuestchallengecompletions): ChallengeCompletion => ({ id: id(item.id), weeklyChallenge: { id: id(item.weeklyChallenge?.id ?? 0), title: item.weeklyChallenge?.name1 ?? '' }, participant: { id: id(item.participant?.id ?? 0), participantName: item.participant?.name1 ?? '' }, participantQuest: { id: id(item.participantQuest?.id ?? 0), questName: item.participantQuest?.name1 ?? '' }, completionDate: item.completionDate ?? '', notes: item.notes });
@@ -121,7 +152,14 @@ const badgeAward = (item: TrustQuestbadgeawards): BadgeAward => ({ id: id(item.i
 
 function useMappedQuery<TSource, TTarget>(query: import('@tanstack/react-query').UseQueryResult<TSource[]>, map: (item: TSource) => TTarget) {
   const data = useMemo(() => query.data?.map(map), [query.data, map]);
-  return { ...query, data };
+  return {
+    ...query,
+    data,
+    refetch: async (options?: Parameters<typeof query.refetch>[0]) => {
+      const result = await query.refetch(options);
+      return { ...result, data: result.data?.map(map) };
+    },
+  };
 }
 export const useParticipantList = () => useMappedQuery(useTrustQuestparticipantsList(), participant);
 export const useParticipantQuestList = () => useMappedQuery(useTrustQuestparticipantquestsList(), quest);
@@ -134,7 +172,15 @@ export const useBingoSquareList = () => useMappedQuery(useQuery({
   },
 }), square);
 export const useWeeklyChallengeList = () => useMappedQuery(useTrustQuestweeklychallengesList(), challenge);
-export const useBadgeList = () => useMappedQuery(useTrustQuestbadgesList(), badge);
+// Read connector fields before the generated SDK discards expanded multi-choice values.
+export const useBadgeList = () => useMappedQuery(useQuery({
+  queryKey: ['trustQuestbadges-list', 'raw-choice-values'],
+  queryFn: async () => {
+    const result = await sharePointClient.retrieveMultipleRecordsAsync<SharePointBadge>('trustquestbadges');
+    if (!result.success) throw new Error(result.error?.message || 'Unable to load badges from SharePoint');
+    return result.data ?? [];
+  },
+}), badge);
 export const useBingoCompletionList = () => useMappedQuery(useTrustQuestbingocompletionsList(), bingoCompletion);
 export const useChallengeCompletionList = () => useMappedQuery(useTrustQuestchallengecompletionsList(), challengeCompletion);
 export const useBadgeAwardList = () => useMappedQuery(useTrustQuestbadgeawardsList(), badgeAward);

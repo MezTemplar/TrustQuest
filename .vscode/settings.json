@@ -1,5 +1,6 @@
 {
     "chat.tools.terminal.autoApprove": {
-        "pac": true
+        "pac": true,
+        "bun": true
     }
 }
