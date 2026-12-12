@@ -95,6 +95,20 @@ function dateKey(value: string): string {
   return Number.isNaN(parsed.getTime()) ? trimmed : format(parsed, 'yyyy-MM-dd');
 }
 
+function getQuestEditMessage(endDate: string, today = format(new Date(), 'yyyy-MM-dd')): string {
+  const end = dateKey(endDate);
+  const parsed = new Date(`${end}T00:00:00Z`);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(end) || Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== end) {
+    return 'This quest has an invalid end date. Contact your facilitator before saving progress.';
+  }
+  return today > end ? `This quest ended on ${end}. Your progress is read-only.` : '';
+}
+
+function assertQuestEditable(endDate: string): void {
+  const message = getQuestEditMessage(endDate);
+  if (message) throw new Error(message);
+}
+
 function seedFrom(email: string, startDate: string, endDate: string): number {
   const input = `${email.toLowerCase()}|${startDate}|${endDate}`;
   return input.split('').reduce((acc: number, char: string) => (acc * 31 + char.charCodeAt(0)) % 2147483647, 7);
@@ -196,6 +210,21 @@ export default function HomePage() {
   const [questEndDate, setQuestEndDate] = useState<Date>();
   const [invitationLink, setInvitationLink] = useState('');
   const [isCreatingQuest, setIsCreatingQuest] = useState(false);
+  const [today, setToday] = useState(() => format(new Date(), 'yyyy-MM-dd'));
+
+  useEffect(() => {
+    const refreshToday = () => setToday(format(new Date(), 'yyyy-MM-dd'));
+    const midnight = new Date();
+    midnight.setHours(24, 0, 0, 0);
+    const timer = window.setTimeout(refreshToday, midnight.getTime() - Date.now() + 50);
+    window.addEventListener('focus', refreshToday);
+    document.addEventListener('visibilitychange', refreshToday);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('focus', refreshToday);
+      document.removeEventListener('visibilitychange', refreshToday);
+    };
+  }, [today]);
 
   const loginEmail = currentUser?.userPrincipalName?.trim().toLowerCase() ?? '';
   const currentUserParticipant = participants.find((item: Participant) => item.email.trim().toLowerCase() === loginEmail);
@@ -214,7 +243,9 @@ export default function HomePage() {
 
   const onboardingLoading = launchParametersLoading || (!emailParam && userLoading) || participantsLoading || participantQuestsLoading;
   const onboardingError = participantsError || participantQuestsError || (!emailParam && userError);
-  const canParticipate = !onboardingLoading && !onboardingError && hasRequiredParams && Boolean(participant && participantQuest);
+  const activeEndDate = participantQuest?.endDate ?? endDate;
+  const questEditMessage = getQuestEditMessage(activeEndDate, today);
+  const canParticipate = !onboardingLoading && !onboardingError && hasRequiredParams && Boolean(participant && participantQuest) && !questEditMessage;
   const onboardingMessage = onboardingLoading
     ? 'Loading your Trust Quest journey…'
     : onboardingError
@@ -223,6 +254,8 @@ export default function HomePage() {
         ? `The ${missingParams.join(' and ')} launch parameters are required to begin your Trust Quest journey.${launchParametersError ? ' The Power Apps context could not be loaded.' : ''}`
         : !email
           ? 'Your signed-in email could not be determined. Open this quest through Power Apps.'
+          : questEditMessage
+            ? questEditMessage
           : !participant || !participantQuest
             ? 'You are not enrolled in this quest. Contact your facilitator to add you before saving progress.'
             : '';
@@ -302,7 +335,7 @@ export default function HomePage() {
   }, [participantBadgeAwards, participantQuest?.id]);
 
   const processBadgeAwards = useCallback(async (activeQuest: ParticipantQuest, nextMarked: Set<number>, nextChallengeCount: number): Promise<void> => {
-    if (!participant || squaresPending || bingoCompletionsPending || challengeCompletionsPending || badgesPending || badgeAwardsPending
+    if (getQuestEditMessage(activeQuest.endDate) || !participant || squaresPending || bingoCompletionsPending || challengeCompletionsPending || badgesPending || badgeAwardsPending
       || bingoCompletionsError || challengeCompletionsError || badgesError || badgeAwardsError) return;
     if (awardedBadgeQuestId.current !== activeQuest.id) {
       awardedBadgeQuestId.current = activeQuest.id;
@@ -321,6 +354,7 @@ export default function HomePage() {
       return false;
     });
     for (const badge of newlyEarned) {
+      if (getQuestEditMessage(activeQuest.endDate)) break;
       if (awardedBadgeIds.current.has(badge.id)) continue;
       awardedBadgeIds.current.add(badge.id);
       try {
@@ -406,6 +440,7 @@ export default function HomePage() {
   }).sort((a: { name: string; progress: number }, b: { name: string; progress: number }) => b.progress - a.progress || a.name.localeCompare(b.name));
   const selectedCohort = cohortOptions.find((option: { key: string }) => option.key === effectiveCohortKey);
   const ensureParticipantQuest = async (): Promise<ParticipantQuest | undefined> => {
+    assertQuestEditable(activeEndDate);
     if (canParticipate) return participantQuest;
     toast.error(onboardingMessage || 'Contact your facilitator to enroll in this quest before saving progress.');
     return undefined;
@@ -422,6 +457,7 @@ export default function HomePage() {
     try {
       const activeQuest = await ensureParticipantQuest();
       if (!participant || !activeQuest) return;
+      assertQuestEditable(activeQuest.endDate);
       const existing = participantBingoCompletions.find((completion: BingoCompletion) => completion.bingoSquare.id === square.id);
       const nextMarked = new Set(marked);
       if (existing) {
@@ -442,6 +478,11 @@ export default function HomePage() {
   };
 
   const saveChallengeNotes = (week: number, value: string): Promise<void> => {
+    const message = getQuestEditMessage(activeEndDate);
+    if (message) {
+      toast.error(message);
+      return Promise.resolve();
+    }
     if (!canParticipate) return Promise.resolve();
     const challenge = orderedChallenges.find((item: WeeklyChallenge) => item.weekNumber === week);
     const completion = participantChallengeCompletions.find((item: ChallengeCompletion) => item.weeklyChallenge.id === challenge?.id);
@@ -450,6 +491,7 @@ export default function HomePage() {
     if (!previousSave && value === (completion.notes ?? '')) return Promise.resolve();
     const save = (previousSave ?? Promise.resolve()).then(async () => {
       try {
+        assertQuestEditable(activeEndDate);
         await updateChallengeNotes.mutateAsync({ id: completion.id, notes: value });
       } catch (error: unknown) {
         toast.error(error instanceof Error ? error.message : 'Unable to save challenge notes');
@@ -473,10 +515,12 @@ export default function HomePage() {
     try {
       const activeQuest = await ensureParticipantQuest();
       if (!participant || !activeQuest) return;
+      assertQuestEditable(activeQuest.endDate);
       const existing = participantChallengeCompletions.find((completion: ChallengeCompletion) => completion.weeklyChallenge.id === challenge.id);
       const completedChallengeIds = new Set(participantChallengeCompletions.map((completion: ChallengeCompletion) => completion.weeklyChallenge.id));
       if (existing) {
         await noteSavePromises.current.get(existing.id);
+        assertQuestEditable(activeQuest.endDate);
         await deleteChallengeCompletion.mutateAsync(existing.id);
         completedChallengeIds.delete(challenge.id);
       } else {
