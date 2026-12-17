@@ -48,6 +48,7 @@ import {
   useParticipantQuestList,
   useWeeklyChallengeList,
   useUpdateChallengeNotes,
+  useChangeCohortEndDate,
   type BadgeAward,
   type BingoCompletion,
   type BingoSquare,
@@ -109,8 +110,7 @@ function assertQuestEditable(endDate: string): void {
   if (message) throw new Error(message);
 }
 
-function seedFrom(email: string, startDate: string, endDate: string): number {
-  const input = `${email.toLowerCase()}|${startDate}|${endDate}`;
+function seedFromInput(input: string): number {
   return input.split('').reduce((acc: number, char: string) => (acc * 31 + char.charCodeAt(0)) % 2147483647, 7);
 }
 
@@ -180,7 +180,6 @@ export default function HomePage() {
   const endDateParam = launchParameters.enddate || searchParams.get('endDate')?.trim() || '';
   const missingParams = [
     !startDateParam ? 'startDate' : '',
-    !endDateParam ? 'endDate' : '',
   ].filter((name: string) => name.length > 0);
   const { data: participants = [], isLoading: participantsLoading, isError: participantsError, refetch: refetchParticipants } = useParticipantList();
   const { data: challenges = emptyWeeklyChallenges } = useWeeklyChallengeList();
@@ -198,6 +197,11 @@ export default function HomePage() {
   const createChallengeCompletion = useCreateChallengeCompletion();
   const deleteChallengeCompletion = useDeleteChallengeCompletion();
   const updateChallengeNotes = useUpdateChallengeNotes();
+  const changeCohortEndDate = useChangeCohortEndDate();
+  const [editingCohort, setEditingCohort] = useState<{ key: string; startDate: string; endDate: string }>();
+  const [reportEndDate, setReportEndDate] = useState<Date>();
+  const [endDateSaveError, setEndDateSaveError] = useState('');
+  const failedEndDateChange = useRef<{ cohort: { key: string; startDate: string; endDate: string }; endDate: Date; message: string } | undefined>(undefined);
   const noteSavePromises = useRef(new Map<string, Promise<void>>());
   const dirtyNoteWeeks = useRef(new Set<number>());
   const notesQuestId = useRef<string | undefined>(undefined);
@@ -232,12 +236,17 @@ export default function HomePage() {
   const email = (emailParam || loginEmail).toLowerCase();
   const participant = participants.find((item: Participant) => item.email.trim().toLowerCase() === email);
   const startDate = dateKey(startDateParam);
-  const endDate = dateKey(endDateParam);
   const hasRequiredParams = missingParams.length === 0 && Boolean(email);
-  const seedInput = hasRequiredParams ? `${email.toLowerCase()}|${startDate}|${endDate}` : '';
-  const seed = hasRequiredParams ? seedFrom(email, startDate, endDate) : 0;
-  const participantQuest = participantQuests.find((quest: ParticipantQuest) => quest.participant.id === participant?.id && quest.seedInput.toLowerCase() === seedInput)
-    ?? participantQuests.find((quest: ParticipantQuest) => quest.participant.id === participant?.id && dateKey(quest.startDate) === startDate && dateKey(quest.endDate) === endDate);
+  const matchingQuests = participantQuests.filter((quest: ParticipantQuest) => quest.participant.id === participant?.id && dateKey(quest.startDate) === startDate);
+  const legacyEndDate = dateKey(endDateParam);
+  const legacySeedInput = `${email}|${startDate}|${legacyEndDate}`;
+  const participantQuest = (legacyEndDate
+    ? matchingQuests.find((quest: ParticipantQuest) => quest.seedInput.toLowerCase() === legacySeedInput)
+      ?? matchingQuests.find((quest: ParticipantQuest) => dateKey(quest.endDate) === legacyEndDate)
+    : undefined)
+    ?? (matchingQuests.length === 1 ? matchingQuests[0] : undefined);
+  const endDate = participantQuest?.endDate ?? '';
+  const seed = hasRequiredParams && participantQuest ? seedFromInput(participantQuest.seedInput.toLowerCase() || `${email}|${startDate}|${dateKey(endDate)}`) : 0;
   const emailDisplayName = email.split('@')[0]?.split(/[._-]/).filter(Boolean).map((part: string) => part.charAt(0).toUpperCase() + part.slice(1)).join(' ');
   const participantName = participant?.participantName ?? emailDisplayName ?? 'Trust Quest participant';
 
@@ -251,20 +260,20 @@ export default function HomePage() {
     : onboardingError
       ? 'Your login or quest enrollment could not be loaded. Refresh the page to try again.'
       : missingParams.length > 0
-        ? `The ${missingParams.join(' and ')} launch parameters are required to begin your Trust Quest journey.${launchParametersError ? ' The Power Apps context could not be loaded.' : ''}`
+        ? `The startDate launch parameter is required to begin your Trust Quest journey.${launchParametersError ? ' The Power Apps context could not be loaded.' : ''}`
         : !email
           ? 'Your signed-in email could not be determined. Open this quest through Power Apps.'
-          : questEditMessage
-            ? questEditMessage
           : !participant || !participantQuest
-            ? 'You are not enrolled in this quest. Contact your facilitator to add you before saving progress.'
-            : '';
+            ? matchingQuests.length > 1
+              ? 'Multiple quest enrollments have this start date. Contact your facilitator for the correct quest link.'
+              : 'You are not enrolled in this quest. Contact your facilitator to add you before saving progress.'
+            : questEditMessage;
 
   useEffect(() => {
     if (!launchParametersLoading && missingParams.length > 0) {
       toast.error(`Required query parameters missing: ${missingParams.join(', ')}`);
     }
-  }, [launchParametersLoading, startDateParam, endDateParam]);
+  }, [launchParametersLoading, startDateParam]);
   const bingoCard = useMemo(() => {
     const uniqueSquares = Array.from(
       new Map(
@@ -284,7 +293,7 @@ export default function HomePage() {
   const participantBingoCompletions = useMemo(() => completions.filter((completion: BingoCompletion) => completion.participantQuest.id === participantQuest?.id), [completions, participantQuest?.id]);
   const participantChallengeCompletions = useMemo(() => challengeCompletions.filter((completion: ChallengeCompletion) => completion.participantQuest.id === participantQuest?.id), [challengeCompletions, participantQuest?.id]);
   const participantBadgeAwards = useMemo(() => badgeAwards.filter((award: BadgeAward) => award.participantQuest.id === participantQuest?.id), [badgeAwards, participantQuest?.id]);
-  const launchCohortKey = startDate && endDate ? `${startDate}|${endDate}` : '';
+  const launchCohortKey = startDate && activeEndDate ? `${startDate}|${dateKey(activeEndDate)}` : '';
   const cohortOptions = useMemo(() => {
     const unique = new Map<string, { key: string; startDate: string; endDate: string }>();
     participantQuests.forEach((quest: ParticipantQuest) => {
@@ -299,7 +308,7 @@ export default function HomePage() {
     : cohortOptions.some((option: { key: string }) => option.key === launchCohortKey)
       ? launchCohortKey
       : cohortOptions[0]?.key ?? '';
-  const currentCohortQuests = participantQuests.filter((quest: ParticipantQuest) => dateKey(quest.startDate) === startDate && dateKey(quest.endDate) === endDate);
+  const currentCohortQuests = participantQuests.filter((quest: ParticipantQuest) => dateKey(quest.startDate) === startDate && dateKey(quest.endDate) === dateKey(activeEndDate));
   const reportCohortQuests = participantQuests.filter((quest: ParticipantQuest) => `${dateKey(quest.startDate)}|${dateKey(quest.endDate)}` === effectiveCohortKey);
   const reportQuestIds = new Set(reportCohortQuests.map((quest: ParticipantQuest) => quest.id));
   const reportParticipantIds = new Set(reportCohortQuests.map((quest: ParticipantQuest) => quest.participant.id));
@@ -439,6 +448,32 @@ export default function HomePage() {
     };
   }).sort((a: { name: string; progress: number }, b: { name: string; progress: number }) => b.progress - a.progress || a.name.localeCompare(b.name));
   const selectedCohort = cohortOptions.find((option: { key: string }) => option.key === effectiveCohortKey);
+  const minimumReportEndDate = editingCohort ? addWeeks(new Date(`${editingCohort.startDate}T00:00:00`), 12) : undefined;
+  const isRetryingEndDateChange = failedEndDateChange.current?.cohort.key === editingCohort?.key;
+  const isReportEndDateInvalid = (date: Date): boolean => !minimumReportEndDate || Number.isNaN(date.getTime())
+    || date < minimumReportEndDate
+    || (!isRetryingEndDateChange && cohortOptions.some((option) => option.key !== editingCohort?.key && option.startDate === editingCohort?.startDate && option.endDate === format(date, 'yyyy-MM-dd')));
+  const saveCohortEndDate = async (): Promise<void> => {
+    if (!isFacilitator || changeCohortEndDate.isPending) return;
+    if (!editingCohort || !reportEndDate || isReportEndDateInvalid(reportEndDate)) {
+      toast.error('Choose an end date at least 12 weeks after the start that is not already used by another cohort.');
+      return;
+    }
+    setEndDateSaveError('');
+    const newEndDate = format(reportEndDate, 'yyyy-MM-dd');
+    try {
+      const count = await changeCohortEndDate.mutateAsync({ ...editingCohort, newEndDate });
+      failedEndDateChange.current = undefined;
+      setSelectedCohortKey(`${editingCohort.startDate}|${newEndDate}`);
+      setEditingCohort(undefined);
+      toast.success(`End date updated for all ${count} enrollment${count === 1 ? '' : 's'}. Maps are unchanged.`);
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : 'Unable to change the cohort end date.';
+      if (message.includes('Some dates may have changed.')) failedEndDateChange.current = { cohort: editingCohort, endDate: reportEndDate, message };
+      setEndDateSaveError(message);
+      toast.error(message);
+    }
+  };
   const ensureParticipantQuest = async (): Promise<ParticipantQuest | undefined> => {
     assertQuestEditable(activeEndDate);
     if (canParticipate) return participantQuest;
@@ -612,7 +647,6 @@ export default function HomePage() {
       url.search = '';
       url.hash = '';
       url.searchParams.set('startDate', start);
-      url.searchParams.set('endDate', end);
       setInvitationLink(url.toString());
       toast.success(`${inviteeEmails.length} participant${inviteeEmails.length === 1 ? '' : 's'} enrolled. Shared quest link ready.`);
     } catch (error: unknown) {
@@ -864,10 +898,35 @@ export default function HomePage() {
             <Card>
               <CardHeader className="gap-4 md:flex-row md:items-end md:justify-between">
                 <div><CardTitle>Facilitator reporting</CardTitle><CardDescription>Select a quest cohort to review participant progress and engagement.</CardDescription></div>
-                <Select value={effectiveCohortKey || undefined} onValueChange={(value: string) => setSelectedCohortKey(value)}>
-                  <SelectTrigger className="w-full md:w-72"><SelectValue placeholder="Select a quest cohort" /></SelectTrigger>
-                  <SelectContent>{cohortOptions.filter((option: { key: string }) => Boolean(option.key)).map((option: { key: string; startDate: string; endDate: string }) => <SelectItem key={option.key} value={option.key}>{option.startDate} — {option.endDate}</SelectItem>)}</SelectContent>
-                </Select>
+                <div className="flex w-full flex-col gap-2 md:w-auto md:flex-row">
+                  <Select value={effectiveCohortKey || undefined} onValueChange={(value: string) => setSelectedCohortKey(value)} disabled={changeCohortEndDate.isPending}>
+                    <SelectTrigger className="w-full md:w-72"><SelectValue placeholder="Select a quest cohort" /></SelectTrigger>
+                    <SelectContent>{cohortOptions.filter((option: { key: string }) => Boolean(option.key)).map((option: { key: string; startDate: string; endDate: string }) => <SelectItem key={option.key} value={option.key}>{option.startDate} — {option.endDate}</SelectItem>)}</SelectContent>
+                  </Select>
+                  <Button variant="outline" disabled={(!selectedCohort && !failedEndDateChange.current) || participantsLoading || participantsError || participantQuestsLoading || participantQuestsError || changeCohortEndDate.isPending} onClick={() => {
+                    if (failedEndDateChange.current) {
+                      setEditingCohort(failedEndDateChange.current.cohort);
+                      setReportEndDate(failedEndDateChange.current.endDate);
+                      setEndDateSaveError(failedEndDateChange.current.message);
+                      return;
+                    }
+                    if (!selectedCohort) return;
+                    setEditingCohort(selectedCohort);
+                    setReportEndDate(new Date(`${selectedCohort.endDate}T00:00:00`));
+                    setEndDateSaveError('');
+                  }}><CalendarIcon className="mr-2 h-4 w-4" />Change end date</Button>
+                </div>
+                <Dialog open={Boolean(editingCohort)} onOpenChange={(open) => { if (!open && !changeCohortEndDate.isPending) setEditingCohort(undefined); }}>
+                  <DialogContent className="sm:max-w-md">
+                    <DialogHeader><DialogTitle>Change cohort end date</DialogTitle><DialogDescription>Update every participant and enrollment in the selected cohort. Existing seeds, Maps, and progress will not change. Choose a date at least 12 weeks after {editingCohort?.startDate}; dates used by another cohort are unavailable.</DialogDescription></DialogHeader>
+                    <div className="flex justify-center"><Calendar key={editingCohort?.key} mode="single" selected={reportEndDate} defaultMonth={reportEndDate} onSelect={setReportEndDate} disabled={(date) => changeCohortEndDate.isPending || isRetryingEndDateChange || isReportEndDateInvalid(date)} initialFocus /></div>
+                    {endDateSaveError && <p role="alert" className="text-sm text-destructive">{endDateSaveError}</p>}
+                    <div className="flex justify-end gap-2">
+                      <Button variant="outline" disabled={changeCohortEndDate.isPending} onClick={() => setEditingCohort(undefined)}>Cancel</Button>
+                      <Button disabled={changeCohortEndDate.isPending || !reportEndDate || isReportEndDateInvalid(reportEndDate) || (!endDateSaveError && format(reportEndDate, 'yyyy-MM-dd') === editingCohort?.endDate)} onClick={() => void saveCohortEndDate()}>{changeCohortEndDate.isPending ? 'Saving…' : endDateSaveError ? 'Retry save' : 'Save end date'}</Button>
+                    </div>
+                  </DialogContent>
+                </Dialog>
               </CardHeader>
             </Card>
             {selectedCohort ? <>

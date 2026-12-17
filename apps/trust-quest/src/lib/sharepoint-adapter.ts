@@ -1,5 +1,6 @@
-import { useMemo } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useMemo, useRef } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { addDays, addWeeks, format, parseISO, subDays } from 'date-fns';
 import { getClient } from '@microsoft/power-apps/data';
 import { getDataSourcesInfo } from '../../app-gen-sdk/data/common/data-source-info-generator';
 import { dataSourcesInfo } from '../../.power/schemas/appschemas/dataSourcesInfo';
@@ -20,7 +21,11 @@ import {
   useTrustQuestweeklychallengesList,
   useUpdateTrustQuestchallengecompletions,
   UpdateTrustQuestchallengecompletionsSchema,
+  UpdateTrustQuestparticipantsSchema,
+  UpdateTrustQuestparticipantquestsSchema,
 } from '@/generated/hooks';
+import { TrustQuestparticipantsService } from '@/generated/services/trust-questparticipants-service';
+import { TrustQuestparticipantquestsService } from '@/generated/services/trust-questparticipantquests-service';
 import type { TrustQuestbadgeawards } from '@/generated/models/trust-questbadgeawards-model';
 import type { TrustQuestbadges } from '@/generated/models/trust-questbadges-model';
 import type { TrustQuestbingocompletions } from '@/generated/models/trust-questbingocompletions-model';
@@ -216,4 +221,79 @@ export const useUpdateChallengeNotes = () => {
       changedFields: UpdateTrustQuestchallengecompletionsSchema.pick({ notes: true }).parse({ notes: data.notes }),
     }),
   };
+};
+
+export const useChangeCohortEndDate = () => {
+  const client = useQueryClient();
+  const pendingCohort = useRef<{ key: string; quests: ParticipantQuest[]; legacyQuestIds: Set<string> } | undefined>(undefined);
+  return useMutation({
+    mutationFn: async (data: { startDate: string; endDate: string; newEndDate: string }) => {
+      const changedFields = UpdateTrustQuestparticipantquestsSchema.pick({ endDate: true }).parse({ endDate: data.newEndDate });
+      const start = parseISO(data.startDate);
+      const end = parseISO(data.newEndDate);
+      if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()) || format(end, 'yyyy-MM-dd') !== data.newEndDate
+        || end < addWeeks(start, 12)) throw new Error('Choose an end date at least 12 weeks after the start.');
+      const key = `${data.startDate}|${data.endDate}`;
+      if (pendingCohort.current?.key !== key) {
+        const ids = new Set<number>();
+        let skipToken: string | undefined;
+        const seenTokens = new Set<string>();
+        do {
+          // Include legacy date-only values saved one day early; the mapped quest normalizes them.
+          const result = await sharePointClient.retrieveMultipleRecordsAsync<{ ID: number }>('trustquestparticipantquests', {
+            filter: `field_2 ge '${format(subDays(start, 1), 'yyyy-MM-dd')}T00:00:00Z' and field_2 lt '${format(addDays(start, 1), 'yyyy-MM-dd')}T00:00:00Z'`,
+            select: ['ID'], top: 500, skipToken,
+          });
+          if (!result.success || !result.data) throw new Error(result.error?.message || 'Unable to load all cohort enrollments.');
+          for (const item of result.data) ids.add(item.ID);
+          skipToken = result.skipToken;
+          if (skipToken && seenTokens.has(skipToken)) throw new Error('SharePoint returned a repeated page token. No dates were changed.');
+          if (skipToken) seenTokens.add(skipToken);
+        } while (skipToken);
+        const quests: ParticipantQuest[] = [];
+        const legacyQuestIds = new Set<string>();
+        for (const recordId of ids) {
+          const record = await TrustQuestparticipantquestsService.get(id(recordId));
+          const mapped = quest(record);
+          if (mapped.startDate !== record.startDate) legacyQuestIds.add(mapped.id);
+          quests.push(mapped);
+        }
+        if (data.newEndDate !== data.endDate && quests.some((item) => item.startDate.slice(0, 10) === data.startDate && item.endDate.slice(0, 10) === data.newEndDate)) {
+          throw new Error('Another cohort already uses these dates. Choose a different end date.');
+        }
+        const targets = quests.filter((item) => item.startDate.slice(0, 10) === data.startDate && item.endDate.slice(0, 10) === data.endDate);
+        if (!targets.length) throw new Error('No enrollments remain in this cohort. Refresh reporting and try again.');
+        pendingCohort.current = { key, quests: targets, legacyQuestIds };
+      }
+      const targets = pendingCohort.current.quests;
+      const failures: string[] = [];
+      for (const participantId of new Set(targets.map((item) => item.participant.id))) {
+        try {
+          await TrustQuestparticipantsService.update(participantId, UpdateTrustQuestparticipantsSchema.pick({ endDate: true }).parse(changedFields));
+        } catch (error: unknown) {
+          failures.push(`Participant ${participantId}: ${error instanceof Error ? error.message : 'SharePoint rejected the update'}`);
+        }
+      }
+      for (const item of targets) {
+        try {
+          // Persist the already-normalized legacy start so changing the end cannot undo its date correction.
+          const fields = pendingCohort.current.legacyQuestIds.has(item.id)
+            ? UpdateTrustQuestparticipantquestsSchema.pick({ startDate: true, endDate: true }).parse({ ...changedFields, startDate: item.startDate.slice(0, 10) })
+            : changedFields;
+          await TrustQuestparticipantquestsService.update(item.id, fields);
+        } catch (error: unknown) {
+          failures.push(`Enrollment ${item.id}: ${error instanceof Error ? error.message : 'SharePoint rejected the update'}`);
+        }
+      }
+      if (failures.length) throw new Error(`${failures.length} record update(s) failed. Some dates may have changed. Keep this calendar open and retry to finish the same cohort. ${failures[0]}`);
+      pendingCohort.current = undefined;
+      return targets.length;
+    },
+    onSettled: async () => {
+      await Promise.all([
+        client.invalidateQueries({ queryKey: ['trustQuestparticipants-list'] }),
+        client.invalidateQueries({ queryKey: ['trustQuestparticipantquests-list'] }),
+      ]);
+    },
+  });
 };
