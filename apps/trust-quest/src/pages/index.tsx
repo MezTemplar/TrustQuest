@@ -169,6 +169,22 @@ const chartConfig = {
   badges: { label: 'Badges', color: 'var(--chart-3)' },
 } satisfies ChartConfig;
 
+async function getQuestLink(startDate: string, endDate?: string): Promise<string> {
+  let url = new URL(window.location.href);
+  if (!['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) {
+    const context = await getContext();
+    if (!context.app.appId || !context.app.environmentId) {
+      throw new Error('The Power Apps launch context is missing the app or environment ID.');
+    }
+    url = new URL(`https://apps.powerapps.com/play/e/${encodeURIComponent(context.app.environmentId)}/a/${encodeURIComponent(context.app.appId)}`);
+  }
+  url.search = '';
+  url.hash = '';
+  url.searchParams.set('startDate', startDate);
+  if (endDate) url.searchParams.set('endDate', endDate);
+  return url.toString();
+}
+
 export default function HomePage() {
   const { data: dataSquares = [], isPending: squaresPending, isError: squaresError, error: squaresLoadError, isFetching: squaresFetching, refetch: refetchSquares } = useBingoSquareList();
   const { data: currentUser, isLoading: userLoading, isError: userError } = useUser();
@@ -214,6 +230,7 @@ export default function HomePage() {
   const [questEndDate, setQuestEndDate] = useState<Date>();
   const [invitationLink, setInvitationLink] = useState('');
   const [isCreatingQuest, setIsCreatingQuest] = useState(false);
+  const [isCopyingQuestLink, setIsCopyingQuestLink] = useState(false);
   const [today, setToday] = useState(() => format(new Date(), 'yyyy-MM-dd'));
 
   useEffect(() => {
@@ -448,6 +465,20 @@ export default function HomePage() {
     };
   }).sort((a: { name: string; progress: number }, b: { name: string; progress: number }) => b.progress - a.progress || a.name.localeCompare(b.name));
   const selectedCohort = cohortOptions.find((option: { key: string }) => option.key === effectiveCohortKey);
+  const copySelectedQuestLink = async (): Promise<void> => {
+    if (!isFacilitator || !selectedCohort || isCopyingQuestLink) return;
+    setIsCopyingQuestLink(true);
+    try {
+      const needsEndDate = cohortOptions.some((option) => option.startDate === selectedCohort.startDate && option.key !== selectedCohort.key);
+      const link = await getQuestLink(selectedCohort.startDate, needsEndDate ? selectedCohort.endDate : undefined);
+      await navigator.clipboard.writeText(link);
+      toast.success('Quest link copied');
+    } catch (error: unknown) {
+      toast.error(error instanceof Error ? `Unable to copy quest link. ${error.message}` : 'Unable to copy quest link. Try again.');
+    } finally {
+      setIsCopyingQuestLink(false);
+    }
+  };
   const minimumReportEndDate = editingCohort ? addWeeks(new Date(`${editingCohort.startDate}T00:00:00`), 12) : undefined;
   const isRetryingEndDateChange = failedEndDateChange.current?.cohort.key === editingCohort?.key;
   const isReportEndDateInvalid = (date: Date): boolean => !minimumReportEndDate || Number.isNaN(date.getTime())
@@ -608,14 +639,7 @@ export default function HomePage() {
       if (participantResult.isError || questResult.isError || !participantResult.data || !questResult.data) {
         throw new Error('Existing participants and quest enrollments could not be loaded. Try again.');
       }
-      let invitationBaseUrl = new URL(window.location.href);
-      if (!['localhost', '127.0.0.1', '[::1]'].includes(invitationBaseUrl.hostname)) {
-        const context = await getContext();
-        if (!context.app.appId || !context.app.environmentId) {
-          throw new Error('The Power Apps launch context is missing the app or environment ID.');
-        }
-        invitationBaseUrl = new URL(`https://apps.powerapps.com/play/e/${encodeURIComponent(context.app.environmentId)}/a/${encodeURIComponent(context.app.appId)}`);
-      }
+      const invitationUrl = await getQuestLink(start);
       for (const inviteeEmail of inviteeEmails) {
         activeInviteeEmail = inviteeEmail;
         let invitee = participantResult.data.find((item: Participant) => item.email.trim().toLowerCase() === inviteeEmail);
@@ -643,11 +667,7 @@ export default function HomePage() {
           });
         }
       }
-      const url = new URL(invitationBaseUrl);
-      url.search = '';
-      url.hash = '';
-      url.searchParams.set('startDate', start);
-      setInvitationLink(url.toString());
+      setInvitationLink(invitationUrl);
       toast.success(`${inviteeEmails.length} participant${inviteeEmails.length === 1 ? '' : 's'} enrolled. Shared quest link ready.`);
     } catch (error: unknown) {
       const detail = error instanceof Error ? error.message : 'The participant record was rejected by SharePoint.';
@@ -915,6 +935,7 @@ export default function HomePage() {
                     setReportEndDate(new Date(`${selectedCohort.endDate}T00:00:00`));
                     setEndDateSaveError('');
                   }}><CalendarIcon className="mr-2 h-4 w-4" />Change end date</Button>
+                  <Button variant="outline" disabled={!selectedCohort || participantQuestsLoading || participantQuestsError || changeCohortEndDate.isPending || isCopyingQuestLink} onClick={() => void copySelectedQuestLink()}><Copy className="mr-2 h-4 w-4" />{isCopyingQuestLink ? 'Copying…' : 'Copy link to quest'}</Button>
                 </div>
                 <Dialog open={Boolean(editingCohort)} onOpenChange={(open) => { if (!open && !changeCohortEndDate.isPending) setEditingCohort(undefined); }}>
                   <DialogContent className="sm:max-w-md">
